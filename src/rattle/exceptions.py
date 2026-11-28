@@ -30,6 +30,18 @@ class GenerationLimitError(RequestGenerationError):
     """Превышен заданный лимит работы или размера примера."""
 
 
+class RequestMinimizationError(RattleError):
+    """Некорректные данные или нарушение контракта проверки при минимизации."""
+
+
+class InvalidCrashError(RequestMinimizationError):
+    """Исходный результат не содержит поддерживаемого воспроизводимого падения."""
+
+
+class MinimizationLimitError(RequestMinimizationError):
+    """Исходные данные превышают бюджет безопасного копирования."""
+
+
 class RequestSendingError(RattleError):
     """Базовая ошибка подготовки и выполнения HTTP-запросов."""
 
