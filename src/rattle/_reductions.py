@@ -225,6 +225,7 @@ def reductions(data: RequestData) -> Iterator[Reduction]:
 
     Проверяющему коду и пользователю передаются только независимые snapshot_case.
     Типы значений сохраняются, имена полей, метод и шаблон пути не меняются.
+    Path-параметры не удаляются и не упрощаются, чтобы не перейти на другой маршрут.
     """
     removable = [i for i, p in enumerate(data.parameters) if p.location != "path"]
     for start, stop in _cuts(len(removable)):
@@ -240,6 +241,8 @@ def reductions(data: RequestData) -> Iterator[Reduction]:
             "remove_body", replace(data, body=None, has_body=False, content_type=None), "body"
         )
     for index, parameter in enumerate(data.parameters):
+        if parameter.location == "path":
+            continue
         for path, smaller, operation in _values(parameter.value):
             parameters = list(data.parameters)
             parameters[index] = replace(parameter, value=_replace(parameter.value, path, smaller))

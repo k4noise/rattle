@@ -139,7 +139,7 @@ def test_parameter_deletion_keeps_path_parameters_and_all_other_metadata() -> No
     assert edits[0].request.parameters == (path,)
     for edit in edits:
         assert edit.request.method == data.method and edit.request.path == data.path
-        assert any(p.name == "id" and p.location == "path" for p in edit.request.parameters)
+        assert next(p for p in edit.request.parameters if p.location == "path") == path
         for parameter in edit.request.parameters:
             original = next(p for p in data.parameters if p.name == parameter.name)
             assert replace(parameter, value=original.value) == original
@@ -147,6 +147,15 @@ def test_parameter_deletion_keeps_path_parameters_and_all_other_metadata() -> No
     body_removal = next(edit for edit in edits if edit.operation == "remove_body")
     assert not body_removal.request.has_body and body_removal.request.body is None
     assert body_removal.request.content_type is None
+
+
+@pytest.mark.parametrize(
+    "value", ["broken", True, 42, 1.25, ["broken", "extra"], {"id": "broken", "noise": 100}]
+)
+def test_path_values_are_not_reduced_even_when_they_are_collections(value: JSONValue) -> None:
+    parameter = RequestParameter("id", "path", value, "simple", False)
+    data = RequestData("GET", "/items/{id}", (parameter,))
+    assert list(reductions(data)) == []
 
 
 def test_nested_reductions_report_value_path_without_changing_the_source() -> None:
