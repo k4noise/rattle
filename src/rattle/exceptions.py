@@ -10,6 +10,22 @@ class RattleError(Exception):
     """Базовое исключение сервиса."""
 
 
+class JobServiceError(RattleError):
+    """Базовая ошибка управления фоновыми заданиями."""
+
+
+class JobNotFoundError(JobServiceError):
+    """Задание не существует или уже удалено."""
+
+
+class JobCapacityError(JobServiceError):
+    """Все места заняты; завершённые задания тоже занимают место до удаления."""
+
+
+class JobManagerClosedError(JobServiceError):
+    """Менеджер заданий не запущен или уже закрывается."""
+
+
 class InvalidOpenAPISpecError(RattleError):
     """Ошибка разбора или проверки OpenAPI-схемы."""
 
