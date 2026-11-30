@@ -69,18 +69,23 @@ class RequestMinimizer:
         self._max_checks, self._max_candidates = max_checks, max_candidates
         self._limits = ReductionLimits(max_nodes, max_depth, max_data_bytes)
 
-    def minimize(self, initial: SendResult, send: Send) -> MinimizationResult:
+    def minimize(
+        self, initial: SendResult, send: Send, *, should_stop: Callable[[], bool] | None = None
+    ) -> MinimizationResult:
         """Перепроверяет точный исходный HTTP-запрос, затем жадно сокращает данные.
 
         max_checks включает перепроверку и все результаты send, в том числе ошибки
         сериализации. Отдельные GET probe в это число не входят; ими управляет HTTPSender.
         max_candidates ограничивает локальную работу, включая дубликаты и сокращения,
         не помещающиеся в бюджет данных. Повторно одинаковые RequestData не проверяются.
+        should_stop проверяется между HTTP-проверками; отмена сохраняет уже найденный best.
         """
         signature = crash_signature(initial)
         if signature is None:
             raise InvalidCrashError("Нужен crash с HTTP-снимком и подтверждённым видом падения")
-        return _Run(self, snapshot_result(initial, self._limits), signature, send).run()
+        return _Run(
+            self, snapshot_result(initial, self._limits), signature, send, should_stop
+        ).run()
 
 
 class _Run:
@@ -90,8 +95,10 @@ class _Run:
         initial: SendResult,
         signature: CrashSignature,
         send: Send,
+        should_stop: Callable[[], bool] | None,
     ) -> None:
         self.config, self.original, self.signature, self.send = config, initial, signature, send
+        self.should_stop = should_stop if should_stop is not None else lambda: False
         self.steps: list[MinimizationStep] = []
         self.best: SendResult | None = None
         self.aborted = False
@@ -140,9 +147,13 @@ class _Run:
         return accepted
 
     def run(self) -> MinimizationResult:
+        if self.should_stop():
+            return self._finish("cancelled")
         reproduced = self._check(self.original.case, "recheck")
         if self.aborted:
             return self._finish("target_unavailable")
+        if self.should_stop():
+            return self._finish("cancelled")
         if not reproduced:
             return self._finish("not_reproduced")
         seen = {request_key(self.original.case.request)}
@@ -150,6 +161,8 @@ class _Run:
             assert self.best is not None
             base = self.best.case
             for edit in reductions(base.request):
+                if self.should_stop():
+                    return self._finish("cancelled")
                 if self.candidates >= self.config._max_candidates:
                     return self._finish("candidate_limit")
                 self.candidates += 1
@@ -169,7 +182,9 @@ class _Run:
                 accepted = self._check(candidate, edit.operation, edit.location, edit.path)
                 if self.aborted:
                     return self._finish("target_unavailable")
+                if self.should_stop():
+                    return self._finish("cancelled")
                 if accepted:
                     break  # С новой базой заново пробуем и структурные сокращения.
             else:
-                return self._finish("completed")
+                return self._finish("cancelled" if self.should_stop() else "completed")
