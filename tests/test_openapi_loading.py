@@ -119,6 +119,39 @@ def test_yaml_mapping_keys_must_be_strings(parser: OpenAPIParser) -> None:
         parser.parse(raw)
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        r'{"openapi":"3.0.3","paths":{"/\ud800":{"get":{}}}}',
+        'openapi: 3.0.3\npaths: {"/\\uDFFF": {get: {}}}',
+        r'{"openapi":"3.0.3","paths":{"/x":{"get":{}}},"x-data":[{"key":"\ud800"}]}',
+        'openapi: 3.0.3\npaths: {/x: {get: {}}}\nx-data: ["\\uDFFF"]',
+        r'{"openapi":"3.0.3","paths":{"/x":{"get":{}}},"x-data":{"\ud800":1,"\ud800":2}}',
+        'openapi: 3.0.3\npaths: {/x: {get: {}}}\nx-data: {"\\uD800": 1, "\\uD800": 2}',
+    ],
+)
+def test_unpaired_unicode_surrogates_are_rejected_before_model_construction(
+    parser: OpenAPIParser, raw: str
+) -> None:
+    with pytest.raises(InvalidOpenAPISpecError):
+        parser.parse(raw)
+
+
+def test_valid_unicode_and_literal_escape_text_are_preserved(parser: OpenAPIParser) -> None:
+    raw = json.dumps(
+        {"openapi": "3.0.3", "info": {"title": r"\ud800"}, "paths": {"/товары/🚀": {"get": {}}}}
+    )
+    spec = parser.parse(raw)
+    assert spec.endpoints[0].path == "/товары/🚀" and spec.title == r"\ud800"
+
+
+def test_unicode_validation_visits_yaml_aliases_without_expanding_cycles(
+    parser: OpenAPIParser,
+) -> None:
+    raw = "openapi: 3.0.3\npaths: {/x: {get: {}}}\nx-data: &cycle {self: *cycle, text: ok}"
+    assert len(parser.parse(raw).endpoints) == 1
+
+
 def test_parser_recovers_after_a_duplicate_key_error(parser: OpenAPIParser) -> None:
     with pytest.raises(InvalidOpenAPISpecError):
         parser.parse(_yaml_with_schema("type: string\ntype: integer\n"))

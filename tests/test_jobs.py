@@ -407,6 +407,19 @@ def test_concurrent_submit_reserves_capacity_while_parsing(monkeypatch: pytest.M
             manager.wait(future.result(timeout=4).id)
 
 
+def test_reservation_becomes_a_stored_job_atomically(monkeypatch: pytest.MonkeyPatch) -> None:
+    with managed(lambda request: httpx.Response(200), max_jobs=1) as (manager, _):
+        notify = manager._condition.notify_all
+
+        def assert_capacity() -> None:
+            assert len(manager._jobs) + manager._reservations <= manager._max_jobs
+            notify()
+
+        monkeypatch.setattr(manager._condition, "notify_all", assert_capacity)
+        result = manager.wait(manager.submit(data(max_cases=1)).id)
+        assert result.status == "completed"
+
+
 def test_manager_lifetime_and_unknown_jobs() -> None:
     manager = JobManager()
     with pytest.raises(JobManagerClosedError):

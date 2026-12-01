@@ -141,6 +141,7 @@ class JobManager:
             if len(self._jobs) + self._reservations >= self._max_jobs:
                 raise JobCapacityError("Лимит заданий исчерпан; удалите ненужные задания")
             self._reservations += 1
+        reserved = True
         try:
             spec = OpenAPIParser().parse(data.spec)
             target = JobTarget(
@@ -162,14 +163,17 @@ class JobManager:
                     ),
                 )
                 self._warnings(job, spec.warnings)
+                self._reservations -= 1
+                reserved = False
                 self._jobs[job_id] = job
                 self._queue.append(job_id)
                 self._condition.notify_all()
                 return job.view.model_copy(deep=True)
         finally:
-            with self._condition:
-                self._reservations -= 1
-                self._condition.notify_all()
+            if reserved:
+                with self._condition:
+                    self._reservations -= 1
+                    self._condition.notify_all()
 
     def _lookup(self, job_id: str) -> _Job:
         try:

@@ -1,6 +1,8 @@
+import json
 import socket
 from base64 import b64decode
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -13,6 +15,7 @@ from rattle.http_models import (
     SerializedRequest,
 )
 from rattle.job_models import JobCreate, JobOptions, RequestView, SendResultView
+from rattle.openapi import OpenAPIParser
 from rattle.requests import MutationCase, RequestData
 
 SPEC = "openapi: 3.0.3\npaths: {/items: {get: {}}}"
@@ -130,3 +133,11 @@ def test_absent_null_and_empty_bytes_remain_distinct_in_json() -> None:
         RequestView.from_request(replace(original, content=body)) for body in (None, b"null", b"")
     ]
     assert [view.content_base64 for view in views] == [None, "bnVsbA==", ""]
+
+
+def test_readme_payload_and_swagger_example_are_the_same_valid_job() -> None:
+    example = json.loads((Path(__file__).resolve().parents[1] / "examples/job.json").read_text())
+    assert JobCreate.model_json_schema()["examples"][0] == example
+    job = JobCreate.model_validate(example)
+    assert len(OpenAPIParser().parse(job.spec).endpoints) == 1
+    assert job.availability_url is None  # Без догадок об адресе health/probe.

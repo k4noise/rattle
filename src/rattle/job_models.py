@@ -30,11 +30,17 @@ class APIModel(BaseModel):
 
 
 class JobOptions(APIModel):
-    max_cases: Annotated[int, Field(ge=1, le=1000)] = 100
+    max_cases: Annotated[
+        int, Field(ge=1, le=1000, description="Общий бюджет исходных вариантов на всё задание")
+    ] = 100
     max_crashes: Annotated[int, Field(ge=1, le=20)] = 10
     minimize: bool = True
-    max_minimization_checks: Annotated[int, Field(ge=1, le=100)] = 25
-    timeout: Annotated[float, Field(gt=0, le=30)] = 5.0
+    max_minimization_checks: Annotated[
+        int, Field(ge=1, le=100, description="Бюджет send на одно падение, включая перепроверку")
+    ] = 25
+    timeout: Annotated[
+        float, Field(gt=0, le=30, description="Секунды на фазу HTTPX, не общий deadline")
+    ] = 5.0
     availability_timeout: Annotated[float, Field(gt=0, le=10)] = 2.0
     max_unavailable: Annotated[int, Field(ge=1, le=10)] = 3
     max_request_bytes: Annotated[int, Field(ge=1, le=262_144)] = 65_536
@@ -43,7 +49,17 @@ class JobOptions(APIModel):
 
 class JobTarget(APIModel):
     base_url: Annotated[str, Field(min_length=1, max_length=2048)]
-    availability_url: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
+    availability_url: (
+        Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=2048,
+                description="Известный безопасный GET того же origin; не угадывается",
+            ),
+        ]
+        | None
+    ) = None
     options: JobOptions = Field(default_factory=JobOptions)
 
     @model_validator(mode="after")
@@ -61,7 +77,29 @@ class JobTarget(APIModel):
 
 
 class JobCreate(JobTarget):
-    spec: Annotated[str, Field(min_length=1, max_length=MAX_SPEC_BYTES)]
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "spec": (
+                        "openapi: 3.0.3\npaths:\n  /items:\n    get:\n      parameters:\n"
+                        "        - {name: q, in: query, required: true, "
+                        "schema: {type: integer, minimum: 1}}\n"
+                    ),
+                    "base_url": "http://127.0.0.1:8001",
+                    "options": {"max_cases": 20, "max_crashes": 3},
+                }
+            ]
+        }
+    )
+    spec: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=MAX_SPEC_BYTES,
+            description="OpenAPI JSON/YAML строкой, до 1 МиБ UTF-8; URL документа не загружается",
+        ),
+    ]
 
     @field_validator("spec")
     @classmethod
@@ -185,8 +223,12 @@ class JobProgress(APIModel):
     endpoints_completed: int = 0
     current_endpoint: EndpointView | None = None
     cases_checked: int = 0
-    checks: int = 0
-    minimization_checks: int = 0
+    checks: int = Field(
+        default=0, description="Начатые вызовы send, включая минимизацию и ошибки данных, без probe"
+    )
+    minimization_checks: int = Field(
+        default=0, description="Часть checks, относящаяся к минимизации"
+    )
     crashes: int = 0
     responses: int = 0
     unsendable: int = 0

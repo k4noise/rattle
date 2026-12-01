@@ -1,0 +1,8 @@
+{
+  "spec": "openapi: 3.0.3\npaths:\n  /items:\n    get:\n      parameters:\n        - {name: q, in: query, required: true, schema: {type: integer, minimum: 1}}\n",
+  "base_url": "http://127.0.0.1:8001",
+  "options": {
+    "max_cases": 20,
+    "max_crashes": 3
+  }
+}
