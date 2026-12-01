@@ -129,6 +129,11 @@ def create_app(
     @application.delete(
         "/jobs/{job_id}",
         status_code=202,
+        description=(
+            "Отмена между проверками, без принудительного обрыва текущего запроса. "
+            "Общего deadline нет: медленный непрерывный ответ может задержать удаление "
+            "и shutdown значительно дольше timeout; место занято до закрытия клиента."
+        ),
         responses={
             202: {
                 "model": JobView,

@@ -114,6 +114,7 @@ class JobManager:
         self.close()
 
     def close(self) -> None:
+        """Ждёт текущую проверку и закрытие клиента; общего deadline ожидания нет."""
         with self._condition:
             self._closed = True
             for job in self._jobs.values():
@@ -388,6 +389,15 @@ class JobManager:
                         }
                     )
                 remaining = options.max_cases - job.view.progress.cases_checked
+                warnings = generator.build_base(endpoint).warnings
+                with self._condition:
+                    self._warnings(
+                        job,
+                        (
+                            f"{endpoint.method} {endpoint.path}: {w.location} {w.path}: {w.message}"
+                            for w in warnings
+                        ),
+                    )
                 iterator = generator.generate(endpoint, limit=remaining)
                 while True:
                     self._guard(job)

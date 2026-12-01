@@ -5,7 +5,7 @@ from base64 import b64decode
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from threading import Event
+from threading import Event, Thread
 
 import httpcore
 import httpx
@@ -95,6 +95,30 @@ def test_submit_get_crashes_and_delete_with_lifespan_and_relative_location() -> 
         assert client.delete(f"/jobs/{job_id}").status_code == 404
 
 
+def test_empty_generation_exposes_base_warning_through_job_status() -> None:
+    spec = SPEC.replace("required: true", "required: false").replace(
+        "type: integer, minimum: 1", "type: integer, enum: [abc]"
+    )
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200)
+
+    with api(handler) as (client, manager, transports):
+        response = client.post("/jobs", json={**payload(), "spec": spec})
+        assert response.status_code == 202
+        job_id = response.json()["id"]
+        manager.wait(job_id)
+        result = client.get(f"/jobs/{job_id}").json()
+        assert result["status"] == result["stop_reason"] == "completed"
+        assert result["progress"]["checks"] == result["progress"]["cases_checked"] == 0
+        assert not calls and transports[0].closed and result["last_result"] is None
+        assert len(result["warnings"]) == 1 and not result["warnings_truncated"]
+        assert result["warnings"][0].startswith("GET /items: query ('q',): ")
+        assert "enum" in result["warnings"][0]
+
+
 def test_factory_has_no_worker_until_lifespan_and_is_unavailable_outside_it() -> None:
     created: list[JobManager] = []
 
@@ -129,6 +153,12 @@ def test_schema_and_swagger_document_the_real_request_limits_and_routes() -> Non
             == 20
         )
         assert "cancelled" in json.dumps(schema["components"]["schemas"]["MinimizationView"])
+        delete = schema["paths"]["/jobs/{job_id}"]["delete"]
+        assert "Общего deadline нет" in delete["description"]
+        assert "shutdown" in delete["description"]
+        options = schema["components"]["schemas"]["JobOptions"]["properties"]
+        assert "не общий deadline" in options["timeout"]["description"]
+        assert "не на весь безопасный GET" in options["availability_timeout"]["description"]
 
 
 @pytest.mark.parametrize(
@@ -282,6 +312,78 @@ def test_delete_running_job_is_nonblocking_and_does_not_free_capacity_before_clo
             manager.wait(next_job.json()["id"])
         finally:
             release.set()
+
+
+def test_delete_and_shutdown_wait_for_current_stream_with_per_read_timeout() -> None:
+    first_read, second_read, closed = Event(), Event(), Event()
+    release_first, release_second = Event(), Event()
+    read_timeouts: list[float | None] = []
+    connections: list[str] = []
+
+    class GatedStream(httpcore.MockStream):
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            read_timeouts.append(timeout)
+            if len(read_timeouts) == 2:
+                first_read.set()
+                assert release_first.wait(4)
+            elif len(read_timeouts) == 3:
+                second_read.set()
+                assert release_second.wait(4)
+            return super().read(max_bytes, timeout=timeout)
+
+        def close(self) -> None:
+            super().close()
+            closed.set()
+
+    stream = GatedStream(
+        [b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n", b"a", b"b"]
+    )
+
+    class Backend(httpcore.NetworkBackend):
+        def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Iterable[SocketOption] | None = None,
+        ) -> httpcore.NetworkStream:
+            connections.append(host)
+            assert len(connections) == 1, "Cancellation must prevent the next check"
+            return stream
+
+    manager = JobManager(
+        max_jobs=1, transport_factory=lambda: EOFTrackingTransport(network_backend=Backend())
+    )
+    closer = Thread(target=manager.close)
+    with TestClient(create_app(manager_factory=lambda: manager)) as client:
+        try:
+            job_id = client.post("/jobs", json=payload(timeout=0.15)).json()["id"]
+            assert first_read.wait(3)
+            assert client.delete(f"/jobs/{job_id}").status_code == 202
+            assert not closed.is_set()
+            release_first.set()
+            assert second_read.wait(3)  # Тот же ответ продолжают читать после DELETE.
+            pending = client.get(f"/jobs/{job_id}").json()
+            assert pending["status"] == "cancelling"
+            assert pending["progress"]["checks"] == 1
+            assert pending["progress"]["cases_checked"] == 0
+            assert read_timeouts == [0.15, 0.15, 0.15]
+            assert client.post("/jobs", json=payload()).status_code == 409
+            closer.start()
+            with manager._condition:
+                assert manager._condition.wait_for(lambda: manager._closed, timeout=3)
+            assert closer.is_alive() and not closed.is_set()
+            release_second.set()
+            closer.join(4)
+            assert not closer.is_alive() and closed.is_set()
+            assert len(connections) == 1
+            assert client.get(f"/jobs/{job_id}").status_code == 404
+        finally:
+            release_first.set()
+            release_second.set()
+            if closer.ident is not None:
+                closer.join(4)
 
 
 def test_queued_job_deletion_returns_204_without_sending_its_target() -> None:

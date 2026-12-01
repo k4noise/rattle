@@ -1,3 +1,4 @@
+import json
 import socket
 from base64 import b64decode
 from collections.abc import Callable, Iterator
@@ -381,6 +382,93 @@ def test_diagnostics_are_bounded_explicit_and_preserved(monkeypatch: pytest.Monk
     monkeypatch.setattr(OpenAPIParser, "parse", parse)
     with managed(lambda request: httpx.Response(200)) as (manager, _):
         result = manager.wait(manager.submit(data(max_cases=1)).id)
+        assert len(result.warnings) == 100 and result.warnings_truncated
+        assert all(len(warning) <= 1024 for warning in result.warnings)
+
+
+@pytest.mark.parametrize("location", ["query", "header", "cookie", "body"])
+def test_empty_generation_preserves_base_warnings_without_sending(location: str) -> None:
+    schema = {"type": "integer", "enum": ["abc"]}
+    operation = (
+        {"requestBody": {"content": {"application/json": {"schema": schema}}}}
+        if location == "body"
+        else {"parameters": [{"name": "q", "in": location, "schema": schema}]}
+    )
+    spec = json.dumps({"openapi": "3.0.3", "paths": {"/empty": {"get": operation}}})
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200)
+
+    with managed(handler) as (manager, transports):
+        result = manager.wait(manager.submit(data(spec=spec)).id)
+        assert result.status == "completed" and result.stop_reason == "completed"
+        assert result.progress.checks == result.progress.cases_checked == 0 and not calls
+        assert result.progress.endpoints_completed == 1 and result.last_result is None
+        assert len(result.warnings) == 1 and not result.warnings_truncated
+        warning = result.warnings[0]
+        assert warning.startswith(f"GET /empty: {location} ") and "enum" in warning
+        assert ("()" if location == "body" else "('q',)") in warning
+        assert transports[0].closed
+
+
+def test_empty_endpoint_warnings_survive_checks_of_the_next_endpoint() -> None:
+    spec = """openapi: 3.0.3
+paths:
+  /empty:
+    get:
+      parameters:
+        - {name: q, in: query, schema: {type: integer, enum: [abc]}}
+  /active:
+    get:
+      parameters:
+        - {name: n, in: query, required: true, schema: {type: integer}}
+"""
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200)
+
+    with managed(handler) as (manager, _):
+        result = manager.wait(manager.submit(data(spec=spec)).id)
+        assert result.status == "completed" and result.progress.endpoints_completed == 2
+        assert paths and set(paths) == {"/active"}
+        assert result.progress.cases_checked == len(paths)
+        assert len(result.warnings) == 1 and result.warnings[0].startswith("GET /empty: query ")
+
+
+def test_base_and_case_warnings_are_deduplicated_but_endpoint_scoped() -> None:
+    parameters = [
+        {"name": "q", "in": "query", "schema": {"type": "integer", "enum": ["abc"]}},
+        {"name": "n", "in": "query", "required": True, "schema": {"type": "integer"}},
+    ]
+    spec = json.dumps(
+        {
+            "openapi": "3.0.3",
+            "paths": {path: {"get": {"parameters": parameters}} for path in ("/one", "/two")},
+        }
+    )
+    with managed(lambda request: httpx.Response(200)) as (manager, _):
+        result = manager.wait(manager.submit(data(spec=spec)).id)
+        assert result.progress.cases_checked > 2 and result.progress.endpoints_completed == 2
+        assert len(result.warnings) == 2 and not result.warnings_truncated
+        assert result.warnings[0].startswith("GET /one: query ('q',): ")
+        assert result.warnings[1].startswith("GET /two: query ('q',): ")
+
+
+def test_empty_generation_diagnostics_use_the_same_storage_budget() -> None:
+    parameters = [
+        {"name": f"q{i}", "in": "query", "schema": {"type": "integer", "enum": ["abc"]}}
+        for i in range(105)
+    ]
+    spec = json.dumps(
+        {"openapi": "3.0.3", "paths": {"/empty": {"get": {"parameters": parameters}}}}
+    )
+    with managed(lambda request: httpx.Response(200)) as (manager, _):
+        result = manager.wait(manager.submit(data(spec=spec)).id)
+        assert result.progress.checks == 0 and result.status == "completed"
         assert len(result.warnings) == 100 and result.warnings_truncated
         assert all(len(warning) <= 1024 for warning in result.warnings)
 

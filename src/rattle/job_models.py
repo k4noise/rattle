@@ -39,9 +39,24 @@ class JobOptions(APIModel):
         int, Field(ge=1, le=100, description="Бюджет send на одно падение, включая перепроверку")
     ] = 25
     timeout: Annotated[
-        float, Field(gt=0, le=30, description="Секунды на фазу HTTPX, не общий deadline")
+        float,
+        Field(
+            gt=0,
+            le=30,
+            description=(
+                "Секунды на отдельную сетевую операцию HTTPX, не общий deadline проверки "
+                "или отмены; медленный непрерывный ответ может задержать DELETE и shutdown"
+            ),
+        ),
     ] = 5.0
-    availability_timeout: Annotated[float, Field(gt=0, le=10)] = 2.0
+    availability_timeout: Annotated[
+        float,
+        Field(
+            gt=0,
+            le=10,
+            description="Секунды на отдельную сетевую операцию probe, не на весь безопасный GET",
+        ),
+    ] = 2.0
     max_unavailable: Annotated[int, Field(ge=1, le=10)] = 3
     max_request_bytes: Annotated[int, Field(ge=1, le=262_144)] = 65_536
     max_response_bytes: Annotated[int, Field(ge=1, le=16_384)] = 4096
