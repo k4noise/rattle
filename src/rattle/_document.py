@@ -36,14 +36,32 @@ def load_document(text: str) -> object:
             )
         except json.JSONDecodeError:
             document = yaml.load(text, Loader=_OpenAPILoader)
+        _validate_unicode(document)
         return document
     except (yaml.YAMLError, ValueError) as error:
         raise InvalidOpenAPISpecError("Некорректный JSON или YAML в OpenAPI-схеме") from error
 
 
+def _validate_unicode(document: object) -> None:
+    pending = [document]
+    seen: set[int] = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            value.encode("utf-8")
+        elif isinstance(value, (dict, list)) and id(value) not in seen:
+            seen.add(id(value))  # YAML aliases не должны раздувать обход или зациклить его.
+            if isinstance(value, dict):
+                pending.extend(value.keys())
+                pending.extend(value.values())
+            else:
+                pending.extend(value)
+
+
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
+        key.encode("utf-8")  # До возможной ошибки, включающей ключ в сообщение.
         if key in result:
             raise InvalidOpenAPISpecError(f"Повторяющийся ключ: {key}")
         result[key] = value
@@ -72,6 +90,7 @@ class _OpenAPILoader(yaml.SafeLoader):
             key: object = self.construct_object(key_node, deep=deep)
             if not isinstance(key, str):
                 raise InvalidOpenAPISpecError("YAML: ключи объектов должны быть строками")
+            key.encode("utf-8")
             if key in result:
                 raise InvalidOpenAPISpecError(f"Повторяющийся ключ: {key}")
             result[key] = self.construct_object(value_node, deep=deep)

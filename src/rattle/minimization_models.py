@@ -17,7 +17,12 @@ ReductionOperation = Literal[
     "simplify_scalar",
 ]
 MinimizationStop = Literal[
-    "completed", "not_reproduced", "check_limit", "candidate_limit", "target_unavailable"
+    "completed",
+    "not_reproduced",
+    "check_limit",
+    "candidate_limit",
+    "target_unavailable",
+    "cancelled",
 ]
 
 

@@ -510,6 +510,34 @@ def test_a_different_target_is_never_accepted_after_a_successful_recheck() -> No
     assert result.stop_reason == "completed" and not result.reduced
 
 
+@pytest.mark.parametrize("stop_after", [0, 1, 2, 3])
+def test_cooperative_cancellation_keeps_best_without_another_http_check(stop_after: int) -> None:
+    initial = _response(
+        _case(
+            RequestData(
+                "POST", "/items", (RequestParameter("q", "query", 1, "form", True),), {"x": 1}, True
+            )
+        )
+    )
+    calls = 0
+
+    def send(case: MutationCase) -> SendResult:
+        nonlocal calls
+        calls += 1
+        return _response(case)
+
+    result = RequestMinimizer().minimize(initial, send, should_stop=lambda: calls >= stop_after)
+    assert result.stop_reason == "cancelled" and result.checks == stop_after and calls == stop_after
+    assert result.reproduced is (stop_after > 0)
+    if stop_after > 0:
+        assert result.best is not None
+        assert result.best.request == result.steps[-1].result.request
+    if stop_after >= 2:
+        assert result.best is not None and result.best.case.request.parameters == ()
+    if stop_after == 3:
+        assert result.best is not None and not result.best.case.request.has_body
+
+
 def test_value_growth_at_the_input_budget_is_skipped_without_losing_best() -> None:
     initial = _response(_case(RequestData("POST", "/items", body=True, has_body=True)))
     result = RequestMinimizer(max_data_bytes=18).minimize(
