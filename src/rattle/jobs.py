@@ -12,7 +12,9 @@ from uuid import uuid4
 
 import httpx
 
+from rattle.crash_grouping import CrashKey, crash_key
 from rattle.exceptions import (
+    InvalidCrashError,
     JobCapacityError,
     JobManagerClosedError,
     JobNotFoundError,
@@ -67,6 +69,7 @@ class _Job:
     view: JobView
     cancel: Event = field(default_factory=Event)
     crashes: list[CrashView] = field(default_factory=list)
+    crash_indices: dict[CrashKey, int] = field(default_factory=dict)
     warning_keys: set[str] = field(default_factory=set)
     delete_requested: bool = False
     done: bool = False
@@ -285,9 +288,16 @@ class JobManager:
 
     def _record(self, job: _Job, result: SendResult, minimized: bool) -> None:
         view = SendResultView.from_result(result)
+        key = None
+        if not minimized and result.is_crash:
+            key = crash_key(result)
+            if key is None:
+                raise InvalidCrashError("Отправитель вернул crash без сигнатуры или HTTP-цели")
         with self._condition:
             progress = job.view.progress
             if not minimized:
+                if key is not None:
+                    self._group_crash(job, key, view)
                 field_name = {
                     "response": "responses",
                     "crash": "crashes",
@@ -298,29 +308,47 @@ class JobManager:
                 progress = progress.model_copy(
                     update={
                         "cases_checked": progress.cases_checked + 1,
+                        "crash_groups": len(job.crashes),
                         field_name: getattr(progress, field_name) + 1,
                     }
                 )
             job.view = job.view.model_copy(update={"last_result": view, "progress": progress})
             self._condition.notify_all()
 
-    def _crash(self, job: _Job, result: SendResult, sender: HTTPSender) -> bool:
+    @staticmethod
+    def _group_crash(job: _Job, key: CrashKey, view: SendResultView) -> None:
+        # Под condition вместе со счётчиками _record; снимки повторов не накапливаются.
+        index = job.crash_indices.get(key)
+        if index is not None:
+            record = job.crashes[index]
+            job.crashes[index] = record.model_copy(update={"occurrences": record.occurrences + 1})
+            return
+        index = len(job.crashes)
+        job.crash_indices[key] = index
+        job.crashes.append(
+            CrashView(
+                id=index + 1,
+                original=view,
+                minimization=MinimizationView(
+                    state="pending" if job.target.options.minimize else "skipped",
+                    stop_reason=None if job.target.options.minimize else "disabled",
+                ),
+            )
+        )
+
+    def _minimize_crash(self, job: _Job, result: SendResult, sender: HTTPSender) -> bool:
         options = job.target.options
+        key = crash_key(result)
+        assert key is not None  # Проверено до регистрации исходного результата в _record.
         with self._condition:
-            index = len(job.crashes)
-            job.crashes.append(
-                CrashView(
-                    id=index + 1,
-                    original=SendResultView.from_result(result),
-                    minimization=MinimizationView(
-                        state="running" if options.minimize else "skipped",
-                        stop_reason=None if options.minimize else "disabled",
-                    ),
-                )
+            index = job.crash_indices[key]
+            record = job.crashes[index]
+            if record.minimization.state != "pending":
+                return False
+            job.crashes[index] = record.model_copy(
+                update={"minimization": record.minimization.model_copy(update={"state": "running"})}
             )
             self._condition.notify_all()
-        if not options.minimize:
-            return False
         try:
             reduced = RequestMinimizer(max_checks=options.max_minimization_checks).minimize(
                 result,
@@ -410,7 +438,7 @@ class JobManager:
                     self._guard(job)
                     result = self._send(job, sender, case)
                     if result.is_crash:
-                        if self._crash(job, result, sender):
+                        if self._minimize_crash(job, result, sender):
                             return "target_unavailable"
                         self._guard(job)
                         if len(job.crashes) >= options.max_crashes:
