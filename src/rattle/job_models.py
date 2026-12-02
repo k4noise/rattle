@@ -33,10 +33,15 @@ class JobOptions(APIModel):
     max_cases: Annotated[
         int, Field(ge=1, le=1000, description="Общий бюджет исходных вариантов на всё задание")
     ] = 100
-    max_crashes: Annotated[int, Field(ge=1, le=20)] = 10
+    max_crashes: Annotated[
+        int, Field(ge=1, le=20, description="Лимит групп падений, не общего числа повторений")
+    ] = 10
     minimize: bool = True
     max_minimization_checks: Annotated[
-        int, Field(ge=1, le=100, description="Бюджет send на одно падение, включая перепроверку")
+        int,
+        Field(
+            ge=1, le=100, description="Бюджет send на группу, включая перепроверку первого падения"
+        ),
     ] = 25
     timeout: Annotated[
         float,
@@ -244,7 +249,8 @@ class JobProgress(APIModel):
     minimization_checks: int = Field(
         default=0, description="Часть checks, относящаяся к минимизации"
     )
-    crashes: int = 0
+    crashes: int = Field(default=0, description="Все исходные падения, включая повторы")
+    crash_groups: int = Field(default=0, description="Число групп по HTTP-цели и сигнатуре")
     responses: int = 0
     unsendable: int = 0
     serialization_errors: int = 0
@@ -294,11 +300,16 @@ class MinimizationView(APIModel):
 
 class CrashView(APIModel):
     id: int
+    occurrences: int = Field(
+        default=1,
+        ge=1,
+        description="Число исходных падений группы, включая первое; без проверок минимизатора",
+    )
     original: SendResultView
     minimization: MinimizationView
 
 
 class CrashList(APIModel):
     job_id: str
-    total: int
+    total: int = Field(description="Число групп, не сумма occurrences")
     crashes: tuple[CrashView, ...]

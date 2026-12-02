@@ -14,7 +14,16 @@ from rattle.http_models import (
     SendResult,
     SerializedRequest,
 )
-from rattle.job_models import JobCreate, JobOptions, RequestView, SendResultView
+from rattle.job_models import (
+    CrashList,
+    CrashView,
+    JobCreate,
+    JobOptions,
+    JobProgress,
+    MinimizationView,
+    RequestView,
+    SendResultView,
+)
 from rattle.openapi import OpenAPIParser
 from rattle.requests import MutationCase, RequestData
 
@@ -141,3 +150,29 @@ def test_readme_payload_and_swagger_example_are_the_same_valid_job() -> None:
     job = JobCreate.model_validate(example)
     assert len(OpenAPIParser().parse(job.spec).endpoints) == 1
     assert job.availability_url is None  # Без догадок об адресе health/probe.
+
+
+def test_group_views_have_explicit_occurrence_semantics_and_json_roundtrip() -> None:
+    original = SendResultView.from_result(
+        SendResult(
+            MutationCase(RequestData("GET", "/items"), "wrong_type", "query", ("q",)),
+            "crash",
+            SerializedRequest("GET", "http://api.test/items"),
+            HTTPResponseData(500),
+        )
+    )
+    group = CrashView(
+        id=1,
+        original=original,
+        minimization=MinimizationView(state="skipped", stop_reason="disabled"),
+    )
+    assert group.occurrences == 1
+    repeated = group.model_copy(update={"occurrences": 7})
+    data = CrashList(job_id="job", total=1, crashes=(repeated,))
+    assert CrashList.model_validate_json(data.model_dump_json()) == data
+    assert data.total == 1 and data.crashes[0].occurrences == 7
+    progress = JobProgress(endpoints_total=1, crashes=7, crash_groups=1)
+    assert progress.crashes == 7 and progress.crash_groups == 1
+    assert JobProgress(endpoints_total=0).crash_groups == 0
+    with pytest.raises(ValidationError):
+        CrashView.model_validate({**group.model_dump(), "occurrences": 0})
