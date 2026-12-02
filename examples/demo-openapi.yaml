@@ -1,0 +1,40 @@
+openapi: 3.0.3
+info:
+  title: Intentionally broken local demo
+  version: 1.0.0
+paths:
+  /items/{item_id}/quote:
+    post:
+      parameters:
+        - name: item_id
+          in: path
+          required: true
+          schema: {type: string, enum: [demo]}
+        - name: trace
+          in: query
+          schema: {type: string, minLength: 8, maxLength: 16}
+        - name: X-Demo
+          in: header
+          schema: {type: string, enum: [rattle-demo]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity]
+              properties:
+                quantity:
+                  type: integer
+                  enum: [1, 2]
+                  minimum: 1
+                  maximum: 2
+                note: {type: string, minLength: 16, maxLength: 32}
+                tags:
+                  type: array
+                  items: {type: string}
+      responses:
+        '200': {description: Quote calculated}
+        '404': {description: Unknown item}
+        '422': {description: Invalid input}
+        '500': {description: Intentional quantity zero bug}
