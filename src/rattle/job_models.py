@@ -38,7 +38,10 @@ class JobOptions(APIModel):
     ] = 10
     minimize: bool = True
     max_minimization_checks: Annotated[
-        int, Field(ge=1, le=100, description="Бюджет send на одно падение, включая перепроверку")
+        int,
+        Field(
+            ge=1, le=100, description="Бюджет send на группу, включая перепроверку первого падения"
+        ),
     ] = 25
     timeout: Annotated[
         float,

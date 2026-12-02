@@ -107,6 +107,10 @@ def create_app(
     @application.get(
         "/jobs/{job_id}",
         response_model=JobView,
+        description=(
+            "Состояние и прогресс: crashes считает все исходные падения, crash_groups — группы. "
+            "Проверки минимизатора в эти два счётчика не входят."
+        ),
         responses={
             404: {"description": "Задание не найдено"},
             503: {"description": "Менеджер не запущен"},
@@ -118,6 +122,12 @@ def create_app(
     @application.get(
         "/jobs/{job_id}/crashes",
         response_model=CrashList,
+        description=(
+            "Группы по методу, origin, точному encoded path без query и сигнатуре падения. "
+            "total — число групп; occurrences включает первое исходное падение, но не "
+            "минимизацию. Хранятся первый исходный результат и его минимизация; повторы "
+            "не минимизируются заново. Совпадение ключа не доказывает общую причину сбоя."
+        ),
         responses={
             404: {"description": "Задание не найдено"},
             503: {"description": "Менеджер не запущен"},

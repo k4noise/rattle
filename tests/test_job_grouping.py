@@ -385,3 +385,21 @@ def test_shutdown_during_a_duplicate_keeps_first_minimization_and_counts_the_res
             release.set()
             if closer.ident is not None:
                 closer.join(4)
+
+
+@pytest.mark.parametrize("max_crashes", [1, 2, 20])
+def test_distinct_group_registry_never_exceeds_the_configured_cap(
+    monkeypatch: pytest.MonkeyPatch, max_crashes: int
+) -> None:
+    consumed = ordered_cases(
+        monkeypatch,
+        (case(q, path=f"/items/{i}") for i in range(max_crashes + 1) for q in (1, 2)),
+    )
+    with managed(lambda request: httpx.Response(500)) as (manager, _):
+        done = manager.wait(manager.submit(data(max_crashes=max_crashes, minimize=False)).id)
+        groups = manager.get_crashes(done.id)
+        assert done.stop_reason == "crash_limit"
+        assert len(consumed) == done.progress.crashes == 2 * max_crashes - 1
+        assert done.progress.crash_groups == groups.total == max_crashes
+        assert [group.occurrences for group in groups.crashes] == [2] * (max_crashes - 1) + [1]
+        assert len(manager._jobs[done.id].crash_indices) == max_crashes
