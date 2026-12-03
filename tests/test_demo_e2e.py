@@ -2,11 +2,12 @@
 
 import multiprocessing
 import socket
+import subprocess
+import sys
 from base64 import b64decode
 from collections.abc import Iterator
 from contextlib import contextmanager
 from multiprocessing.connection import Connection
-from pathlib import Path
 from threading import Event
 from time import monotonic
 from unittest.mock import patch
@@ -15,9 +16,9 @@ import httpx
 import pytest
 import uvicorn
 
+from rattle.demo_job import build_demo_job
 from rattle.job_models import CrashList, JobCreate, JobView, RequestView
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 _CONNECT = socket.socket.connect
 
 
@@ -144,15 +145,21 @@ def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() 
     ):
         assert client.get(target + "/health").json() == {"status": "ok"}
         assert client.get("/docs").status_code == 200
-        data = JobCreate.model_validate_json(
-            (EXAMPLES / "demo-job.json").read_text(encoding="utf-8")
+        created = subprocess.run(
+            [sys.executable, "-W", "error", "-m", "rattle.demo_job", "--base-url", target],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
         )
-        body = {
-            **data.model_dump(mode="json"),
-            "base_url": target,
-            "availability_url": target + "/health",
-        }
-        submitted = client.post("/jobs", json=body)
+        assert not created.stderr
+        data = JobCreate.model_validate_json(created.stdout)
+        schema = client.get(target + "/openapi.json")
+        assert schema.status_code == 200
+        # Точный ответ FastAPI, не статическая или исправленная копия.
+        assert data.spec == schema.text
+        assert data.base_url == target and data.availability_url == target + "/health"
+        submitted = client.post("/jobs", json=data.model_dump(mode="json"))
         assert submitted.status_code == 202, submitted.text
         location = submitted.headers["location"]
         assert location == "/jobs/" + submitted.json()["id"]
@@ -177,7 +184,7 @@ def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() 
         original, best = group.original, group.minimization.best
         assert best is not None and original.request is not None and best.request is not None
         assert best.mutation == original.mutation
-        assert original.mutation.kind == "outside_enum" and original.mutation.path == ("quantity",)
+        assert original.mutation.kind == "below_minimum" and original.mutation.path == ("quantity",)
         assert best.request.method == original.request.method == "POST"
         before, after = httpx.URL(original.request.url), httpx.URL(best.request.url)
         assert (before.scheme, before.host, before.port) == (after.scheme, after.host, after.port)
@@ -207,21 +214,7 @@ def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() 
         assert client.get(location).status_code == 404
 
 
-def test_ordinary_422_responses_are_not_recorded_as_crashes_over_real_http() -> None:
-    spec = """openapi: 3.0.3
-paths:
-  /items/demo/quote:
-    post:
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [quantity]
-              properties:
-                quantity: {type: integer}
-"""
+def test_an_ordinary_422_is_not_recorded_as_a_crash_over_real_http() -> None:
     with (
         live_server("rattle.demo:app") as target,
         live_server("rattle.api:app") as control,
@@ -229,12 +222,19 @@ paths:
             base_url=control, timeout=2, trust_env=False, follow_redirects=False
         ) as client,
     ):
-        submitted = client.post("/jobs", json={"spec": spec, "base_url": target})
+        body = build_demo_job(target, client).model_dump(mode="json")
+        # Та же живая схема, но только первые варианты: отсутствующий path-параметр
+        # не отправляется, неверный тип item_id получает обычный 422 от FastAPI.
+        body["options"]["max_cases"] = 2
+        submitted = client.post("/jobs", json=body)
         assert submitted.status_code == 202
         location = submitted.headers["location"]
         job = wait_for_job(client, location)
-        assert job.status == job.stop_reason == "completed"
-        assert job.progress.cases_checked == job.progress.responses == 4
+        assert job.status == "completed" and job.stop_reason == "case_limit"
+        assert job.progress.cases_checked == 2
+        assert job.progress.responses == job.progress.unsendable == 1
+        assert job.error is None and not job.warnings
+        assert job.progress.network_errors == job.progress.serialization_errors == 0
         assert (
             job.progress.crashes
             == job.progress.crash_groups

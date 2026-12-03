@@ -1,55 +1,67 @@
-"""Намеренно ошибочная локальная цель для демонстрации, не часть REST API Rattle.
+"""Намеренно ошибочная локальная цель, не часть REST API Rattle.
 
 Запускать отдельно: uvicorn rattle.demo:app --host 127.0.0.1 --port 8001.
-При quantity=0 возвращает стабильный 500 до проверки диапазона. Другие неверные
-данные отклоняет с 4xx; состояния, файлов и внешних сетевых вызовов у цели нет.
+OpenAPI генерируется FastAPI из типов и доступен на /openapi.json.
+Валидатор счётчиков намеренно делит на значение до проверки границ: целый ноль
+даёт стабильный 500. Состояния, файлов и внешних сетевых вызовов у цели нет.
 """
 
-import json
+from enum import StrEnum
 from typing import Annotated
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Header, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class _Item(StrEnum):
+    # Enum даже с одним элементом даёт enum, а Literal["demo"] дал бы const,
+    # который парсер пока не поддерживает.
+    demo = "demo"
+
+
+_Count = Annotated[int, Field(ge=1, le=2)]
 
 
 class _Quote(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
+    model_config = ConfigDict(strict=True)
 
-    quantity: Annotated[int, Field(ge=1, le=2)]
-    note: str = ""
+    quantity: _Count
+    pack_size: _Count = 1
+    note: Annotated[str, Field(min_length=16, max_length=32)] = "optional context"
     tags: list[str] = Field(default_factory=list)
 
+    @field_validator("quantity", "pack_size", mode="before")
+    @classmethod
+    def broken_count_check(cls, value: object) -> object:
+        # Намеренный дефект: арифметика до валидации, а не после неё.
+        # False и 0.0 не должны подменить целый 0.
+        if type(value) is int:
+            _ = 100 // value
+        return value
 
-app = FastAPI(
-    title="Intentionally broken Rattle demo", docs_url=None, redoc_url=None, openapi_url=None
-)
+
+app = FastAPI(title="Intentionally broken Rattle demo", docs_url=None, redoc_url=None)
 
 
-@app.get("/health")
+@app.exception_handler(ZeroDivisionError)
+async def intentional_failure(request: Request, error: ZeroDivisionError) -> JSONResponse:
+    return JSONResponse(
+        {"detail": "Intentional demo failure", "bug": "zero_quantity"}, status_code=500
+    )
+
+
+@app.get("/health", include_in_schema=False)
 def health() -> dict[str, str]:
     """Явно разрешённый безопасный GET, не повтор мутирующего запроса."""
     return {"status": "ok"}
 
 
 @app.post("/items/{item_id}/quote")
-async def quote(item_id: str, request: Request) -> JSONResponse:
-    if item_id != "demo":
-        return JSONResponse({"detail": "Unknown demo item"}, status_code=404)
-    try:
-        body = await request.json()
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return JSONResponse({"detail": "Expected JSON"}, status_code=422)
-
-    # Намеренный дефект до валидации; bool False не должен стать целым 0.
-    if isinstance(body, dict) and type(body.get("quantity")) is int and body["quantity"] == 0:
-        return JSONResponse(
-            {"detail": "Intentional demo failure", "bug": "zero_quantity"}, status_code=500
-        )
-    try:
-        data = _Quote.model_validate(body)
-    except ValidationError:
-        return JSONResponse(
-            {"detail": "Expected quantity 1 or 2 and optional note/tags"}, status_code=422
-        )
-    return JSONResponse({"item_id": item_id, "total": data.quantity * 100})
+def quote(
+    item_id: _Item,
+    body: _Quote,
+    trace: Annotated[str, Query(min_length=8, max_length=16)] = "rattle-demo",
+    x_demo: Annotated[str, Header()] = "rattle-demo",
+) -> JSONResponse:
+    return JSONResponse({"item_id": item_id.value, "total": body.quantity * 100 // body.pack_size})
