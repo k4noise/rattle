@@ -4,6 +4,84 @@
 
 **Реализованы парсер OpenAPI, генерация некорректных запросов, последовательная HTTP-отправка, минимизация падений и REST API для управления проверками.**
 
+## Локальная демонстрация
+
+`rattle.demo:app` — демонстрационный API: отдельное приложение без состояния, с намеренной ошибкой. **Запускайте его и Rattle только на loopback и не публикуйте в интернете.**
+
+Демонстрационный API обрабатывает `POST /items/demo/quote`: принимает целые `quantity` и необязательный `pack_size` от 1 до 2. Целый ноль в любом из этих полей даёт `500`, потому что валидатор выполняет деление до проверки границ. Остальные ошибки типов и границ дают `422`. `GET /health` служит проверкой доступности; в схему он не входит и не мутируется.
+
+Понадобятся `curl` и свободные порты 8000 и 8001. Установите зависимости из корня репозитория:
+
+```bash
+uv sync --locked --python 3.11
+```
+
+В первом терминале запустите демонстрационный API:
+
+```bash
+uv run uvicorn rattle.demo:app --host 127.0.0.1 --port 8001
+```
+
+Во втором — Rattle:
+
+```bash
+uv run uvicorn rattle.api:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+В третьем создайте задание из схемы работающего демонстрационного API и отправьте его в Rattle:
+
+```bash
+curl -fsS --max-time 5 http://127.0.0.1:8001/health
+uv run python -m rattle.demo_job --base-url http://127.0.0.1:8001 > demo-job.json
+curl -fsS --max-time 5 http://127.0.0.1:8000/jobs \
+  -H 'Content-Type: application/json' \
+  --data-binary @demo-job.json > demo-created.json
+JOB_ID=$(uv run python -c 'import json; print(json.load(open("demo-created.json"))["id"])')
+curl -fsS --max-time 5 "http://127.0.0.1:8000/jobs/$JOB_ID"
+```
+
+`rattle.demo_job` загружает `/openapi.json`, проверяет схему парсером и выводит задание в stdout. Схема передаётся без изменений: неподдерживаемые конструкции приводят к ошибке. `base_url` и `availability_url` (с `/health`) строятся из `--base-url`, поэтому при другом порте достаточно изменить этот аргумент.
+
+Повторяйте последний GET до `status="completed"`, затем сохраните падения:
+
+```bash
+curl -fsS --max-time 5 "http://127.0.0.1:8000/jobs/$JOB_ID/crashes" > demo-crashes.json
+```
+
+Ожидаемый результат: обе мутации `below_minimum` (`quantity=0` и `pack_size=0`) дают `500` и попадают в одну группу — `progress.crashes=2`, `progress.crash_groups=1`, `occurrences=2`. В `best` остаётся запрос `POST /items/demo/quote` с телом `{"quantity":0}`, без query и заголовка `X-Demo`.
+
+Воспроизведите падение сохранённым `best.request` и удалите задание. Запускайте скрипт только для своего локального задания: адрес и байты запроса он берёт из JSON.
+
+```bash
+uv run python - <<'PY'
+import base64
+import json
+from pathlib import Path
+
+import httpx
+
+group = json.loads(Path("demo-crashes.json").read_text(encoding="utf-8"))["crashes"][0]
+best = group["minimization"]["best"]
+assert best is not None, "Нет подтверждённого сокращённого запроса"
+view = best["request"]
+body = None if view["content_base64"] is None else base64.b64decode(view["content_base64"], validate=True)
+headers = [(name.encode("ascii"), value.encode("latin-1")) for name, value in view["headers"]]
+request = httpx.Request(view["method"], view["url"], headers=headers, content=body)
+with httpx.Client(timeout=2, trust_env=False, follow_redirects=False) as client:
+    response = client.send(request)
+print(request.method, request.url, body, "->", response.status_code)
+assert response.status_code == best["response"]["status_code"] == 500
+PY
+
+curl -i --max-time 5 -X DELETE "http://127.0.0.1:8000/jobs/$JOB_ID"
+```
+
+Оба сервера останавливаются через Ctrl+C. Тесты демонстрации (e2e-тест сам поднимает оба приложения на свободных портах):
+
+```bash
+uv run pytest -q tests/test_demo.py tests/test_demo_job.py tests/test_demo_e2e.py
+```
+
 ## Парсер OpenAPI
 
 `OpenAPIParser.parse(raw_spec: str | bytes) -> OpenAPISpec` принимает JSON или YAML; байты декодируются как UTF-8. Результат содержит `spec.endpoints` с `method` и `path`, а также `spec.warnings`. Экземпляр парсера можно использовать повторно, в том числе после ошибки входных данных.
