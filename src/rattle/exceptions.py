@@ -1,5 +1,3 @@
-"""Собственные исключения пакета rattle."""
-
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -7,75 +5,71 @@ if TYPE_CHECKING:
 
 
 class RattleError(Exception):
-    """Базовое исключение сервиса."""
+    """Базовое исключение сервиса"""
 
 
 class JobServiceError(RattleError):
-    """Базовая ошибка управления фоновыми заданиями."""
+    """Базовая ошибка управления фоновыми заданиями"""
 
 
 class JobNotFoundError(JobServiceError):
-    """Задание не существует или уже удалено."""
+    """Задание не существует или уже удалено"""
 
 
 class JobCapacityError(JobServiceError):
-    """Все места заняты; завершённые задания тоже занимают место до удаления."""
+    """Нет свободных мест; завершённые задания занимают место, пока их не удалят"""
 
 
 class JobManagerClosedError(JobServiceError):
-    """Менеджер заданий не запущен или уже закрывается."""
+    """Менеджер заданий не запущен или уже закрывается"""
 
 
 class InvalidOpenAPISpecError(RattleError):
-    """Ошибка разбора или проверки OpenAPI-схемы."""
+    """Ошибка разбора или проверки OpenAPI-схемы"""
 
 
 class RequestGenerationError(RattleError):
-    """Базовая ошибка построения запроса."""
+    """Базовая ошибка построения запроса"""
 
 
 class UnsupportedSchemaError(RequestGenerationError):
-    """Генератор не поддерживает эту схему или настройки параметра."""
+    """Схема или параметр не поддерживаются генератором"""
 
 
 class NoExampleError(RequestGenerationError):
-    """Не найден подходящий базовый пример в поддерживаемом подмножестве."""
+    """Не удалось построить базовый пример"""
 
 
 class GenerationLimitError(RequestGenerationError):
-    """Превышен заданный лимит работы или размера примера."""
+    """Превышен лимит генерации"""
 
 
 class RequestMinimizationError(RattleError):
-    """Некорректные данные или нарушение контракта проверки при минимизации."""
+    """Базовая ошибка минимизации"""
 
 
 class InvalidCrashError(RequestMinimizationError):
-    """Исходный результат не содержит поддерживаемого воспроизводимого падения."""
-
-
-class MinimizationLimitError(RequestMinimizationError):
-    """Исходные данные превышают бюджет безопасного копирования."""
+    """Результат не является воспроизводимым падением"""
 
 
 class RequestSendingError(RattleError):
-    """Базовая ошибка подготовки и выполнения HTTP-запросов."""
+    """Базовая ошибка отправки запросов"""
 
 
 class RequestSerializationError(RequestSendingError):
-    """Данные запроса нельзя корректно сериализовать."""
+    """Запрос не удалось сериализовать"""
 
 
 class UnsendableRequestError(RequestSerializationError):
-    """Вариант не имеет поддерживаемого HTTP-представления."""
+    """Запрос нельзя отправить по HTTP"""
 
 
 class SenderStateError(RequestSendingError):
-    """Отправитель используется вне своего контекстного менеджера или после остановки."""
+    """Отправитель используется вне `with` или после закрытия"""
 
 
 class TargetUnavailableError(RequestSendingError):
-    """Серия прервана; последний результат сохранён, следующий вариант не извлекается."""
+    """Цель недоступна; последний результат хранится в `last_result`"""
 
     def __init__(self, last_result: "SendResult", consecutive_failures: int) -> None:
         self.last_result = last_result

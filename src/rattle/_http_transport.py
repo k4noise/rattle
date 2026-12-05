@@ -1,10 +1,3 @@
-"""HTTPX-адаптер с фактическим EOF, наблюдаемым через публичный backend HTTPcore.
-
-RemoteProtocolError не содержит структурированной причины. Не угадываем её по тексту:
-EOF фиксируется только при read(n > 0) == b"" на соединении данного ответа.
-Ошибки синтаксиса HTTP, close() клиента и EOF другого соединения этот флаг не ставят.
-"""
-
 import ssl
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -67,8 +60,6 @@ class _EOFStream(httpcore.NetworkStream):
 
     @property
     def state(self) -> _EOFState:
-        # Keep-alive может переиспользовать поток. Старые ответы сохраняют свой объект
-        # состояния, даже если следующий запрос оборвался ещё до получения заголовков.
         if self._generation != self._epoch.generation:
             self._generation = self._epoch.generation
             self._state = _EOFState()
@@ -162,12 +153,8 @@ class _ResponseStream(httpx.SyncByteStream):
 
 
 class EOFTrackingTransport(httpx.BaseTransport):
-    """Синхронный HTTP/1.1, без proxy/retries и с обычной TLS-проверкой HTTPX.
-
-    Использует только публичные API HTTPX/httpcore, без подмены HTTPTransport._pool.
-    network_backend нужен для тестов с настоящим HTTP-парсером, но без TCP/TLS-сервера.
-    Как и HTTPSender, рассчитан на последовательное, не конкурентное использование.
-    """
+    """Синхронный транспорт HTTP/1.1 без прокси и повторов.
+    Не рассчитан на одновременную работу из нескольких потоков"""
 
     def __init__(self, *, network_backend: httpcore.NetworkBackend | None = None) -> None:
         backend = httpcore.SyncBackend() if network_backend is None else network_backend
@@ -220,7 +207,6 @@ class EOFTrackingTransport(httpx.BaseTransport):
         extensions = dict(response.extensions)
         stream = extensions.get("network_stream")
         if isinstance(stream, _EOFStream):
-            # Состояние обновится при последующем чтении тела, а не только заголовков.
             extensions[_EOF_EXTENSION] = stream.state
         return httpx.Response(
             response.status,

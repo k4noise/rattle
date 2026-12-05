@@ -1,6 +1,3 @@
-"""Настоящий HTTP-парсер с in-memory NetworkBackend, без искусственных HTTPX-ошибок тела."""
-
-import socket
 import ssl
 from collections.abc import Iterable
 
@@ -12,18 +9,12 @@ from rattle._http_transport import EOFTrackingTransport, SocketOption, peer_eof
 from rattle.requests import MutationCase, RequestData
 from rattle.sending import HTTPSender
 
+pytestmark = pytest.mark.usefixtures("no_network")
+
 _FIXED_EOF = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc"
 _READY = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 _CLOSE_DELIMITED = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc"
 _BAD_CHUNK = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nXYZ\r\n"
-
-
-@pytest.fixture(autouse=True)
-def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Memory backend tests must not connect to any socket")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
 
 
 class RecordingStream(httpcore.MockStream):
@@ -82,7 +73,7 @@ def _case() -> MutationCase:
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-def test_h11_truncation_really_raises_remote_protocol_error_and_records_eof(scheme: str) -> None:
+def test_truncation_records_eof(scheme: str) -> None:
     backend = MemoryBackend([[_FIXED_EOF]])
     transport = EOFTrackingTransport(network_backend=backend)
     with httpx.Client(transport=transport, trust_env=False) as client:
@@ -96,7 +87,7 @@ def test_h11_truncation_really_raises_remote_protocol_error_and_records_eof(sche
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-def test_eof_evidence_and_timeouts_survive_the_httpx_core_adapter(scheme: str) -> None:
+def test_eof_and_timeouts(scheme: str) -> None:
     backend = MemoryBackend([[_FIXED_EOF], [_READY]])
     base = scheme + "://api.example.test"
     with HTTPSender(
@@ -122,7 +113,7 @@ def test_eof_evidence_and_timeouts_survive_the_httpx_core_adapter(scheme: str) -
     ]
 
 
-def test_eof_from_a_previous_response_cannot_turn_another_protocol_error_into_a_crash() -> None:
+def test_old_eof_ignored() -> None:
     backend = MemoryBackend([[_CLOSE_DELIMITED], [_BAD_CHUNK], [_READY]])
     with HTTPSender(
         "http://api.example.test",
@@ -138,7 +129,7 @@ def test_eof_from_a_previous_response_cannot_turn_another_protocol_error_into_a_
     assert len(backend.streams) == 3 and all(stream.closed for stream in backend.streams)
 
 
-def test_eof_from_a_successful_probe_is_not_evidence_about_the_main_response() -> None:
+def test_probe_eof_ignored() -> None:
     backend = MemoryBackend([[_BAD_CHUNK], [_CLOSE_DELIMITED]])
     with HTTPSender(
         "http://api.example.test",
@@ -151,7 +142,7 @@ def test_eof_from_a_successful_probe_is_not_evidence_about_the_main_response() -
     assert result.availability is not None and result.availability.available
 
 
-def test_keepalive_eof_evidence_is_specific_to_the_current_response() -> None:
+def test_keepalive_eof() -> None:
     first_wire = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
     backend = MemoryBackend([[first_wire, _FIXED_EOF]])
     with httpx.Client(transport=EOFTrackingTransport(network_backend=backend)) as client:
@@ -165,7 +156,7 @@ def test_keepalive_eof_evidence_is_specific_to_the_current_response() -> None:
     assert len(backend.streams) == 1 and backend.streams[0].closed
 
 
-def test_keepalive_eof_before_next_response_headers_does_not_change_the_previous_evidence() -> None:
+def test_keepalive_eof_before_headers() -> None:
     backend = MemoryBackend([[b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]])
     with httpx.Client(transport=EOFTrackingTransport(network_backend=backend)) as client:
         first = client.get("http://api.example.test/first")
@@ -176,7 +167,7 @@ def test_keepalive_eof_before_next_response_headers_does_not_change_the_previous
 
 
 @pytest.mark.parametrize("has_body", [False, True])
-def test_adapter_preserves_absent_body_versus_json_null_on_the_wire(has_body: bool) -> None:
+def test_absent_and_null_body(has_body: bool) -> None:
     backend = MemoryBackend([[_READY]])
     case = MutationCase(RequestData("POST", "/items", has_body=has_body), "wrong_type", "body", ())
     with HTTPSender(
@@ -211,7 +202,7 @@ def test_adapter_preserves_absent_body_versus_json_null_on_the_wire(has_body: bo
         (httpcore.ProtocolError, httpx.ProtocolError),
     ],
 )
-def test_adapter_preserves_httpx_error_types(
+def test_error_types(
     source: type[Exception],
     target: type[httpx.RequestError],
 ) -> None:

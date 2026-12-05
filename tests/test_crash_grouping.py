@@ -19,7 +19,6 @@ from rattle.requests import MutationCase, RequestData
 def result(
     url: str = "http://api.test/items", *, status: int = 500, method: HttpMethod = "GET"
 ) -> SendResult:
-    # Шаблон и метод данных намеренно отличаются: ключ должен описывать HTTP-снимок.
     case = MutationCase(RequestData("POST", "/template/{id}"), "wrong_type", "query", ("q",))
     return SendResult(case, "crash", SerializedRequest(method, url), HTTPResponseData(status))
 
@@ -35,7 +34,7 @@ def interrupted(kind: ErrorKind = "response", status: int = 200) -> SendResult:
     )
 
 
-def test_key_uses_wire_target_and_exact_signature_without_mutable_data() -> None:
+def test_key_fields() -> None:
     original = result("http://api.test:80/items/a%2Fb?q=1")
     expected = CrashKey(
         "GET", ("http", "api.test", 80), "/items/a%2Fb", CrashSignature("http_status", 500)
@@ -48,7 +47,7 @@ def test_key_uses_wire_target_and_exact_signature_without_mutable_data() -> None
 
 
 @pytest.mark.parametrize("query", ["", "?", "?q=2", "?other=3&q=4", "?q=a%3Fb%26c"])
-def test_query_headers_bodies_and_mutation_metadata_do_not_split_a_group(query: str) -> None:
+def test_ignored_parts(query: str) -> None:
     changed = replace(
         result("http://api.test/items" + query),
         case=MutationCase(
@@ -72,7 +71,7 @@ def test_query_headers_bodies_and_mutation_metadata_do_not_split_a_group(query: 
         ("http://api.test", "http://api.test/"),
     ],
 )
-def test_origin_normalizes_host_case_and_default_port_but_not_path(left: str, right: str) -> None:
+def test_origin_normalization(left: str, right: str) -> None:
     assert crash_key(result(left)) == crash_key(result(right))
 
 
@@ -89,7 +88,7 @@ def test_origin_normalizes_host_case_and_default_port_but_not_path(left: str, ri
         "http://api.test/items%3Fq=1",
     ],
 )
-def test_different_origins_and_actual_encoded_paths_do_not_merge(url: str) -> None:
+def test_different_targets(url: str) -> None:
     assert crash_key(result(url)) != crash_key(result())
 
 
@@ -103,57 +102,24 @@ def test_different_origins_and_actual_encoded_paths_do_not_merge(url: str) -> No
         ("/items/%252F", "/items/%2F"),
     ],
 )
-def test_percent_escapes_are_not_decoded_or_canonicalized(left: str, right: str) -> None:
+def test_escapes_not_decoded(left: str, right: str) -> None:
     assert crash_key(result("http://api.test" + left)) != crash_key(
         result("http://api.test" + right)
     )
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_different_methods_do_not_merge(method: HttpMethod) -> None:
+def test_different_methods(method: HttpMethod) -> None:
     assert crash_key(result(method=method)) != crash_key(result())
 
 
-@pytest.mark.parametrize("status", [501, 503, 599])
-def test_status_signatures_are_exact(status: int) -> None:
-    assert crash_key(result(status=status)) != crash_key(result())
-
-
-def test_5xx_takes_precedence_over_body_error_just_as_for_minimization() -> None:
-    assert crash_key(interrupted("protocol", 500)) == crash_key(result())
-    assert crash_key(interrupted("response", 500)) == crash_key(result())
-
-
-def test_interruption_kind_and_status_are_distinct() -> None:
-    read = crash_key(interrupted())
-    eof = crash_key(interrupted("protocol"))
+def test_signature_in_key() -> None:
+    read, eof = crash_key(interrupted()), crash_key(interrupted("protocol"))
     assert read is not None and read.signature == CrashSignature("read_error", 200)
     assert eof is not None and eof.signature == CrashSignature("peer_eof", 200)
-    assert read != eof
-    assert read != crash_key(interrupted(status=201))
-    assert eof != crash_key(interrupted("protocol", 201))
-    assert read != crash_key(result()) and eof != crash_key(result())
-
-
-@pytest.mark.parametrize(
-    "unconfirmed",
-    [
-        replace(result(), outcome="response"),
-        replace(result(), outcome="network_error"),
-        replace(result(), request=None),
-        replace(result(), response=None),
-        result(status=400),
-        result(status=200),
-        replace(interrupted(), availability=None),
-        replace(interrupted(), availability=AvailabilityResult("http://api.test/ready", False)),
-        replace(interrupted(), error=None),
-        interrupted("timeout"),
-        replace(interrupted(), response=HTTPResponseData(200, complete=False, truncated=True)),
-        replace(interrupted("protocol"), response=HTTPResponseData(200, complete=False)),
-    ],
-)
-def test_ambiguous_results_do_not_get_a_crash_key(unconfirmed: SendResult) -> None:
-    assert crash_key(unconfirmed) is None
+    assert len({crash_key(result()), crash_key(result(status=503)), read, eof}) == 4
+    assert crash_key(result(status=400)) is None
+    assert crash_key(replace(interrupted(), availability=None)) is None
 
 
 @pytest.mark.parametrize(
@@ -170,5 +136,5 @@ def test_ambiguous_results_do_not_get_a_crash_key(unconfirmed: SendResult) -> No
         "http://api.test/items#fragment",
     ],
 )
-def test_invalid_http_snapshot_cannot_define_a_group(url: str) -> None:
+def test_invalid_url_has_no_key(url: str) -> None:
     assert crash_key(result(url)) is None

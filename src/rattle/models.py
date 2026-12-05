@@ -1,27 +1,26 @@
 """Модели разобранной OpenAPI-схемы.
 
-frozen защищает атрибуты, но не вложенные dict/list. Стандартное равенство
-не является семантическим сравнением JSON Schema; хешируемость не обещается.
+Модели заморожены. Словари и списки внутри них не меняются на месте:
+мутации и сокращения копируют только путь к изменённому значению.
 """
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, TypeAlias
 
 ParamLocation = Literal["path", "query", "header", "cookie"]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+SchemaType = Literal["any", "null", "boolean", "integer", "number", "string", "object", "array"]
+
+JSONValue: TypeAlias = str | int | float | bool | None | list["JSONValue"] | dict[str, "JSONValue"]
 
 
 @dataclass(frozen=True)
 class SchemaSpec:
-    """Описание типа данных и эффективных ограничений после нормализации.
+    """Тип значения и его ограничения."""
 
-    В anyOf отдельная ветвь null дополняет существующий enum другой ветви.
-    Без enum он не создаётся; для объединения типов общий enum не расширяется.
-    """
-
-    schema_type: str = "any"
+    schema_type: SchemaType = "any"
     nullable: bool = False
-    enum: tuple[object, ...] = ()
+    enum: tuple[JSONValue, ...] = ()
     minimum: int | float | None = None
     maximum: int | float | None = None
     min_length: int | None = None
@@ -36,7 +35,7 @@ class SchemaSpec:
 
 @dataclass(frozen=True)
 class ParameterSpec:
-    """Параметр запроса; парсер нормализует style/explode по расположению."""
+    """Параметр запроса."""
 
     name: str
     location: ParamLocation
@@ -49,7 +48,7 @@ class ParameterSpec:
 
 @dataclass(frozen=True)
 class RequestBodySpec:
-    """Описание JSON-тела запроса."""
+    """JSON-тело запроса"""
 
     required: bool
     content_type: str
@@ -58,20 +57,17 @@ class RequestBodySpec:
 
 @dataclass(frozen=True)
 class EndpointSpec:
-    """Описание одного эндпоинта целевого API."""
+    """Один эндпоинт API"""
 
     method: HttpMethod
     path: str
     parameters: tuple[ParameterSpec, ...] = ()
     request_body: RequestBodySpec | None = None
-    operation_id: str | None = None
 
 
 @dataclass(frozen=True)
 class OpenAPISpec:
-    """Разобранная OpenAPI-схема целевого API."""
+    """Разобранная OpenAPI-схема"""
 
-    version: str
-    title: str
     endpoints: tuple[EndpointSpec, ...]
     warnings: tuple[str, ...] = ()

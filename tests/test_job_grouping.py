@@ -1,68 +1,21 @@
-import socket
 from base64 import b64decode
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
 from itertools import islice
 from threading import Event, Thread
 
 import httpx
 import pytest
+from support import SPEC, data, managed
 
 from rattle.exceptions import RequestGenerationError, RequestMinimizationError
 from rattle.generation import RequestGenerator
 from rattle.http_models import SendResult
-from rattle.job_models import JobCreate, JobOptions
-from rattle.jobs import JobManager
 from rattle.minimization import RequestMinimizer
 from rattle.models import EndpointSpec, HttpMethod
 from rattle.openapi import OpenAPIParser
 from rattle.requests import MutationCase, RequestData, RequestParameter
 
-SPEC = """openapi: 3.0.3
-paths:
-  /items:
-    get:
-      parameters:
-        - {name: q, in: query, required: true, schema: {type: integer, minimum: 1}}
-"""
-
-
-def data(**options: object) -> JobCreate:
-    return JobCreate(
-        spec=SPEC, base_url="http://api.test", options=JobOptions.model_validate(options)
-    )
-
-
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Grouping tests must not connect to sockets")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
-
-
-class TrackedTransport(httpx.MockTransport):
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
-        super().close()
-
-
-@contextmanager
-def managed(
-    handler: Callable[[httpx.Request], httpx.Response],
-) -> Iterator[tuple[JobManager, list[TrackedTransport]]]:
-    transports: list[TrackedTransport] = []
-
-    def factory() -> TrackedTransport:
-        transport = TrackedTransport(handler)
-        transports.append(transport)
-        return transport
-
-    with JobManager(transport_factory=factory) as manager:
-        yield manager, transports
-    assert all(transport.closed for transport in transports)
+pytestmark = pytest.mark.usefixtures("no_network")
 
 
 def case(q: int, *, path: str = "/items", method: HttpMethod = "GET") -> MutationCase:
@@ -80,7 +33,11 @@ def ordered_cases(
     consumed: list[MutationCase] = []
 
     def generate(
-        self: RequestGenerator, endpoint: EndpointSpec, *, limit: int = 100
+        self: RequestGenerator,
+        endpoint: EndpointSpec,
+        *,
+        limit: int = 100,
+        base: RequestData | None = None,
     ) -> Iterator[MutationCase]:
         for candidate in islice(cases, limit):
             consumed.append(candidate)
@@ -91,7 +48,7 @@ def ordered_cases(
 
 
 @pytest.mark.parametrize("minimize", [False, True])
-def test_repeats_share_first_snapshot_and_only_one_minimization(minimize: bool) -> None:
+def test_repeats_share_group(minimize: bool) -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -125,13 +82,12 @@ def test_repeats_share_first_snapshot_and_only_one_minimization(minimize: bool) 
         assert transports[0].closed
 
 
-def test_unreproduced_first_crash_is_not_retried_or_replaced_by_repeats() -> None:
+def test_unreproduced_not_retried() -> None:
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        # Перепроверка видит другую сигнатуру. Она не становится отдельной группой.
         return httpx.Response(503 if calls == 2 else 500, content=str(calls).encode())
 
     with managed(handler) as (manager, _):
@@ -148,7 +104,7 @@ def test_unreproduced_first_crash_is_not_retried_or_replaced_by_repeats() -> Non
         assert b64decode(group.original.response.content_base64) == b"1"
 
 
-def test_failed_minimization_is_not_restarted_for_duplicates(
+def test_failed_minimization_not_restarted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attempts = 0
@@ -175,7 +131,7 @@ def test_failed_minimization_is_not_restarted_for_duplicates(
         assert group.minimization.best is None and done.progress.minimization_checks == 0
 
 
-def test_group_limit_counts_distinct_statuses_and_stops_without_consuming_extra_case(
+def test_group_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     consumed = ordered_cases(monkeypatch, [case(i) for i in range(4)])
@@ -203,9 +159,7 @@ def test_group_limit_counts_distinct_statuses_and_stops_without_consuming_extra_
 
 
 @pytest.mark.parametrize("max_cases", [1, 2, 5, 1000])
-def test_duplicate_stream_is_still_bounded_by_global_case_limit(
-    monkeypatch: pytest.MonkeyPatch, max_cases: int
-) -> None:
+def test_duplicates_and_case_limit(monkeypatch: pytest.MonkeyPatch, max_cases: int) -> None:
     consumed = ordered_cases(monkeypatch, (case(i) for i in range(max_cases + 1)))
     calls = 0
 
@@ -242,9 +196,7 @@ def test_duplicate_stream_is_still_bounded_by_global_case_limit(
         ("/items/%3Fq=1", "/items/"),
     ],
 )
-def test_same_500_on_different_encoded_routes_stays_in_separate_groups(
-    monkeypatch: pytest.MonkeyPatch, left: str, right: str
-) -> None:
+def test_different_routes(monkeypatch: pytest.MonkeyPatch, left: str, right: str) -> None:
     consumed = ordered_cases(
         monkeypatch, [case(1, path=left), case(2, path=left), case(3, path=right)]
     )
@@ -258,7 +210,7 @@ def test_same_500_on_different_encoded_routes_stays_in_separate_groups(
         assert urls == ["http://api.test" + left + "?q=1", "http://api.test" + right + "?q=3"]
 
 
-def test_same_path_and_status_with_different_methods_stays_separate(
+def test_different_methods(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ordered_cases(monkeypatch, [case(1), case(2, method="POST"), case(3)])
@@ -272,7 +224,7 @@ def test_same_path_and_status_with_different_methods_stays_separate(
         ] == ["GET", "POST"]
 
 
-def test_counters_group_registry_and_occurrences_are_published_atomically(
+def test_counters_atomic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with managed(lambda request: httpx.Response(500)) as (manager, _):
@@ -291,7 +243,7 @@ def test_counters_group_registry_and_occurrences_are_published_atomically(
         assert done.progress.crash_groups == 1
 
 
-def test_groups_are_job_local_and_snapshots_do_not_share_mutable_views() -> None:
+def test_groups_per_job() -> None:
     with managed(lambda request: httpx.Response(500)) as (manager, _):
         one = manager.wait(manager.submit(data(max_crashes=2, max_minimization_checks=1)).id)
         first = manager.get_crashes(one.id)
@@ -310,7 +262,7 @@ def test_groups_are_job_local_and_snapshots_do_not_share_mutable_views() -> None
         assert manager.get_crashes(two.id) == second
 
 
-def test_network_stop_after_repeats_keeps_groups_and_last_attempt(
+def test_network_stop_keeps_groups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     consumed = ordered_cases(monkeypatch, [case(i) for i in range(4)])
@@ -333,9 +285,13 @@ def test_network_stop_after_repeats_keeps_groups_and_last_attempt(
         assert transports[0].closed
 
 
-def test_generation_error_after_repeats_preserves_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_generation_error_keeps_groups(monkeypatch: pytest.MonkeyPatch) -> None:
     def generate(
-        self: RequestGenerator, endpoint: EndpointSpec, *, limit: int = 100
+        self: RequestGenerator,
+        endpoint: EndpointSpec,
+        *,
+        limit: int = 100,
+        base: RequestData | None = None,
     ) -> Iterator[MutationCase]:
         yield case(1)
         yield case(2)
@@ -349,7 +305,7 @@ def test_generation_error_after_repeats_preserves_groups(monkeypatch: pytest.Mon
         assert manager.get_crashes(done.id).crashes[0].occurrences == 2
 
 
-def test_shutdown_during_a_duplicate_keeps_first_minimization_and_counts_the_result() -> None:
+def test_shutdown_during_duplicate() -> None:
     entered, release = Event(), Event()
     calls = 0
 
@@ -388,9 +344,7 @@ def test_shutdown_during_a_duplicate_keeps_first_minimization_and_counts_the_res
 
 
 @pytest.mark.parametrize("max_crashes", [1, 2, 20])
-def test_distinct_group_registry_never_exceeds_the_configured_cap(
-    monkeypatch: pytest.MonkeyPatch, max_crashes: int
-) -> None:
+def test_group_cap(monkeypatch: pytest.MonkeyPatch, max_crashes: int) -> None:
     consumed = ordered_cases(
         monkeypatch,
         (case(q, path=f"/items/{i}") for i in range(max_crashes + 1) for q in (1, 2)),

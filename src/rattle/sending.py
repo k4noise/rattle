@@ -1,8 +1,4 @@
-"""Последовательное HTTP-выполнение мутаций с явной проверкой доступности."""
-
 import math
-from collections.abc import Iterable, Iterator
-from contextlib import ExitStack
 from types import TracebackType
 from typing import Self
 
@@ -58,8 +54,6 @@ def _exchange(
     complete = truncated = False
     try:
         response = client.send(request, stream=True, follow_redirects=False, auth=None)
-        # MockTransport может вернуть уже загруженный Response. Реальная сеть читается raw,
-        # без распаковки Content-Encoding и без неограниченного response.read().
         chunks = (response.content,) if response.is_stream_consumed else response.iter_raw()
         for chunk in chunks:
             remaining = limit - len(content)
@@ -78,7 +72,6 @@ def _exchange(
             except httpx.RequestError as caught:
                 if error is None:
                     error = caught
-        # Cookie jar не участвует в построении запросов и не должен расти между кейсами.
         client.cookies.clear()
     snapshot = (
         None
@@ -111,11 +104,7 @@ def _origin(url: httpx.URL) -> tuple[str, str, int]:
 
 
 class HTTPSender:
-    """Используется через with; клиент и переданный transport принадлежат этому контексту.
-
-    Не потокобезопасен. Пробы выполняются только по явно переданному availability_url.
-    Отправка не повторяется автоматически; redirects, ambient proxies и cookie state отключены.
-    """
+    """Отправитель запросов, используется через `with`"""
 
     def __init__(
         self,
@@ -136,7 +125,7 @@ class HTTPSender:
         if self._availability_url is not None and _origin(self._availability_url) != _origin(
             self._serializer.base_url
         ):
-            raise ValueError("availability_url должен иметь тот же origin, что и базовый URL")
+            raise ValueError("availability_url должен быть на том же сервере, что и базовый URL")
         _positive_timeout("timeout", timeout)
         _positive_timeout("availability_timeout", availability_timeout)
         positive_int("max_unavailable", max_unavailable)
@@ -145,28 +134,19 @@ class HTTPSender:
         self._max_unavailable, self._response_limit = max_unavailable, max_response_bytes
         self._transport = transport
         self._client: httpx.Client | None = None
-        self._stack: ExitStack | None = None
         self._closed = self._aborted = False
         self._failures = 0
 
     def __enter__(self) -> Self:
         if self._client is not None or self._closed:
             raise SenderStateError("HTTPSender нельзя открыть повторно")
-        client = httpx.Client(
+        self._client = httpx.Client(
             timeout=self._timeout,
             transport=EOFTrackingTransport() if self._transport is None else self._transport,
             trust_env=False,
             follow_redirects=False,
             auth=None,
         )
-        stack = ExitStack()
-        try:
-            self._client = stack.enter_context(client)
-        except BaseException:
-            self._closed = True
-            client.close()
-            raise
-        self._stack = stack
         return self
 
     def __exit__(
@@ -176,9 +156,9 @@ class HTTPSender:
         traceback: TracebackType | None,
     ) -> None:
         self._closed = True
-        self._client = None
-        if self._stack is not None:
-            self._stack.__exit__(exc_type, exc_value, traceback)
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def _active_client(self) -> httpx.Client:
         if self._client is None or self._closed or self._aborted:
@@ -186,15 +166,14 @@ class HTTPSender:
         return self._client
 
     def send(self, case: MutationCase) -> SendResult:
-        """Возвращает результат; после порога сетевых сбоев поднимает TargetUnavailableError.
+        """Отправляет запрос и возвращает результат.
 
-        Ошибки данных не отправляются, не считаются падением и не меняют счётчик сбоев.
-        Ошибки программирования не маскируются под результаты проверки API.
+        После нескольких сетевых сбоев подряд поднимает `TargetUnavailableError`.
+        Запрос, который не удалось собрать, не отправляется и не считается сбоем.
         """
         client = self._active_client()
         try:
             serialized = self._serializer.serialize(case.request)
-            # Request создаётся напрямую: build_request() добавлял бы cookies клиента.
             request = httpx.Request(
                 serialized.method,
                 serialized.url,
@@ -235,12 +214,8 @@ class HTTPSender:
         if failure is None:
             self._failures = 0
             return SendResult(case, "response", wire, response)
-        # При транспортной ошибке доступность подтверждает только отдельный явный GET,
-        # а не сам мутированный запрос или его повторная отправка.
         availability = None if self._availability_url is None else self._probe(client)
         confirmed = availability is not None and availability.available
-        # RemoteProtocolError сам по себе не доказывает обрыв. Нужен наблюдаемый EOF
-        # на соединении данного ответа, а не текст исключения или один Content-Length.
         interrupted = (
             response is not None
             and not response.complete
@@ -286,15 +261,3 @@ class HTTPSender:
                 ),
             )
         return AvailabilityResult(str(self._availability_url), True, status)
-
-    def send_all(self, cases: Iterable[MutationCase]) -> Iterator[SendResult]:
-        """Ленивый последовательный обход, без извлечения следующего кейса после остановки."""
-        self._active_client()
-        iterator = iter(cases)
-        while True:
-            self._active_client()
-            try:
-                case = next(iterator)
-            except StopIteration:
-                return
-            yield self.send(case)

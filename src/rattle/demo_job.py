@@ -1,8 +1,6 @@
-"""Формирование демонстрационного задания из живого /openapi.json.
-
-python -m rattle.demo_job --base-url http://127.0.0.1:8001 > demo-job.json
-Ничего не отправляет в Rattle: JSON задания выводится в stdout.
-"""
+"""Сборка демонстрационного задания по `/openapi.json` учебного сервера.
+`python -m rattle.demo_job --base-url http://127.0.0.1:8001 > demo-job.json`
+Задание печатается в stdout"""
 
 import argparse
 from collections.abc import Sequence
@@ -14,7 +12,7 @@ from rattle.openapi import OpenAPIParser
 
 
 def build_demo_job(base_url: str, client: httpx.Client) -> JobCreate:
-    """Загружает и проверяет схему без переписывания; клиент принадлежит вызывающему."""
+    """Загружает и проверяет схему. Клиент закрывает вызывающий код"""
     base_url = base_url.rstrip("/")
     response = client.get(base_url + "/openapi.json")
     response.raise_for_status()

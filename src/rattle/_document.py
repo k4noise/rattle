@@ -1,5 +1,3 @@
-"""JSON-совместимая загрузка OpenAPI без неявных правил YAML 1.1."""
-
 import json
 import math
 import re
@@ -24,7 +22,7 @@ _JSON_TAGS = frozenset(
 
 
 def load_document(text: str) -> object:
-    """Отклоняет дубли и не-JSON числа до разбора схем, в том числе в аннотациях."""
+    """Читает документ и отклоняет повторяющиеся ключи и числа, которых нет в JSON"""
     try:
         document: object
         try:
@@ -50,7 +48,7 @@ def _validate_unicode(document: object) -> None:
         if isinstance(value, str):
             value.encode("utf-8")
         elif isinstance(value, (dict, list)) and id(value) not in seen:
-            seen.add(id(value))  # YAML aliases не должны раздувать обход или зациклить его.
+            seen.add(id(value))
             if isinstance(value, dict):
                 pending.extend(value.keys())
                 pending.extend(value.values())
@@ -61,7 +59,7 @@ def _validate_unicode(document: object) -> None:
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
-        key.encode("utf-8")  # До возможной ошибки, включающей ключ в сообщение.
+        key.encode("utf-8")
         if key in result:
             raise InvalidOpenAPISpecError(f"Повторяющийся ключ: {key}")
         result[key] = value
@@ -80,11 +78,11 @@ def _reject_constant(value: str) -> object:
 
 
 class _OpenAPILoader(yaml.SafeLoader):
-    """Отдельные таблицы правил: глобальный yaml.safe_load не изменяется."""
+    """Загрузчик YAML со своими правилами"""
 
     def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict[Hashable, object]:
         if not isinstance(node, MappingNode):
-            raise InvalidOpenAPISpecError("YAML mapping должен быть объектом")
+            raise InvalidOpenAPISpecError("Ожидался словарь YAML")
         result: dict[Hashable, object] = {}
         for key_node, value_node in node.value:
             key: object = self.construct_object(key_node, deep=deep)

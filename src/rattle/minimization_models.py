@@ -1,5 +1,3 @@
-"""Критерий сохранения падения и история ограниченной минимизации."""
-
 from dataclasses import dataclass
 from typing import Literal
 
@@ -28,17 +26,14 @@ MinimizationStop = Literal[
 
 @dataclass(frozen=True)
 class CrashSignature:
-    """Точный статус; обрыв дополнительно различает ReadError и protocol EOF.
-
-    Совпадение сигнатуры не доказывает совпадение внутренней причины ошибки API.
-    """
+    """Признак падения: код ответа или вид обрыва"""
 
     kind: CrashKind
     status_code: int
 
 
 def crash_signature(result: SendResult) -> CrashSignature | None:
-    """Не повышает сетевые/протокольные ошибки до падений, не доверяет одному outcome."""
+    """Сигнатура подтверждённого падения или `None`"""
     response = result.response
     if not result.is_crash or result.request is None or response is None:
         return None
@@ -70,11 +65,7 @@ class MinimizationStep:
 
 @dataclass(frozen=True)
 class MinimizationResult:
-    """best отсутствует, если перепроверка не подтвердила исходный запрос.
-
-    Вложенный JSON остаётся изменяемым, но original, best и шаги имеют независимые копии.
-    completed означает исчерпание поддерживаемых сокращений, не глобальный минимум.
-    """
+    """Результат минимизации"""
 
     original: SendResult
     signature: CrashSignature

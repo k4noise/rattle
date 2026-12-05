@@ -1,5 +1,3 @@
-"""Одна FIFO-очередь на процесс; сеть и генерация выполняются вне блокировки хранилища."""
-
 import logging
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -23,19 +21,23 @@ from rattle.exceptions import (
     TargetUnavailableError,
 )
 from rattle.generation import RequestGenerator
-from rattle.http_models import SendResult
+from rattle.http_models import SendOutcome, SendResult
 from rattle.job_models import (
+    MAX_WARNING_LENGTH,
+    MAX_WARNINGS,
     CrashList,
     CrashView,
     EndpointView,
     JobCreate,
     JobError,
+    JobErrorCode,
     JobProgress,
     JobStop,
     JobTarget,
     JobView,
     MinimizationView,
     SendResultView,
+    truncate,
 )
 from rattle.minimization import RequestMinimizer
 from rattle.models import OpenAPISpec
@@ -45,21 +47,22 @@ from rattle.sending import HTTPSender
 from rattle.serialization import positive_int
 
 _LOG = logging.getLogger(__name__)
+_OUTCOME_COUNTERS: dict[SendOutcome, str] = {
+    "response": "responses",
+    "crash": "crashes",
+    "unsendable": "unsendable",
+    "serialization_error": "serialization_errors",
+    "network_error": "network_errors",
+}
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _error(code: str, error: Exception | str) -> JobError:
-    message = str(error) or type(error).__name__
-    return JobError.model_validate(
-        {"code": code, "message": message[:4096], "message_truncated": len(message) > 4096}
-    )
-
-
-class _Cancelled(Exception):
-    pass
+def _error(code: JobErrorCode, error: Exception | str) -> JobError:
+    message, truncated = truncate(str(error) or type(error).__name__)
+    return JobError(code=code, message=message, message_truncated=truncated)
 
 
 @dataclass
@@ -76,11 +79,7 @@ class _Job:
 
 
 class JobManager:
-    """Владеет одним рабочим потоком и HTTP-контекстами; start/close или with.
-
-    Лимит включает queued, running и завершённые задания. DELETE running не освобождает
-    место до выхода из with HTTPSender. Снимки API не содержат ссылок на JSON генератора.
-    """
+    """Хранит задания и выполняет их по одному в фоновом потоке"""
 
     def __init__(
         self,
@@ -92,10 +91,10 @@ class JobManager:
         self._max_jobs, self._transport_factory = max_jobs, transport_factory
         self._condition = Condition()
         self._jobs: dict[str, _Job] = {}
+        self._reserved = 0
         self._queue: deque[str] = deque()
         self._thread: Thread | None = None
         self._closed = False
-        self._reservations = 0
 
     def start(self) -> None:
         with self._condition:
@@ -117,7 +116,7 @@ class JobManager:
         self.close()
 
     def close(self) -> None:
-        """Ждёт текущую проверку и закрытие клиента; общего deadline ожидания нет."""
+        """Ждёт конца текущей проверки и закрытия клиента, без ограничения по времени"""
         with self._condition:
             self._closed = True
             for job in self._jobs.values():
@@ -133,51 +132,47 @@ class JobManager:
         if thread is not None:
             thread.join()
 
-    def _accepting(self) -> None:
+    def _check_accepting(self) -> None:
         if self._thread is None or self._closed:
             raise JobManagerClosedError(
                 "Нужен запущенный менеджер, не закрывающийся в данный момент"
             )
 
     def submit(self, data: JobCreate) -> JobView:
+        """Занимает место под задание до разбора схемы, чтобы лишние запросы не разбирались"""
         with self._condition:
-            self._accepting()
-            if len(self._jobs) + self._reservations >= self._max_jobs:
+            self._check_accepting()
+            if len(self._jobs) + self._reserved >= self._max_jobs:
                 raise JobCapacityError("Лимит заданий исчерпан; удалите ненужные задания")
-            self._reservations += 1
-        reserved = True
+            self._reserved += 1
         try:
             spec = OpenAPIParser().parse(data.spec)
             target = JobTarget(
                 base_url=data.base_url, availability_url=data.availability_url, options=data.options
             )
+        except BaseException:
             with self._condition:
-                self._accepting()
-                job_id = uuid4().hex
-                while job_id in self._jobs:
-                    job_id = uuid4().hex
-                job = _Job(
-                    target,
-                    spec,
-                    JobView(
-                        id=job_id,
-                        status="queued",
-                        created_at=_now(),
-                        progress=JobProgress(endpoints_total=len(spec.endpoints)),
-                    ),
-                )
-                self._warnings(job, spec.warnings)
-                self._reservations -= 1
-                reserved = False
-                self._jobs[job_id] = job
-                self._queue.append(job_id)
-                self._condition.notify_all()
-                return job.view.model_copy(deep=True)
-        finally:
-            if reserved:
-                with self._condition:
-                    self._reservations -= 1
-                    self._condition.notify_all()
+                self._reserved -= 1
+            raise
+        with self._condition:
+            self._reserved -= 1
+            self._check_accepting()
+            job_id = uuid4().hex
+            job = _Job(
+                target,
+                spec,
+                JobView(
+                    id=job_id,
+                    status="queued",
+                    created_at=_now(),
+                    progress=JobProgress(endpoints_total=len(spec.endpoints)),
+                ),
+            )
+            self._warnings(job, spec.warnings)
+            self._jobs[job_id] = job
+            self._queue.append(job_id)
+            self._condition.notify_all()
+            return job.view.model_copy(deep=True)
 
     def _lookup(self, job_id: str) -> _Job:
         try:
@@ -202,7 +197,7 @@ class JobManager:
         with self._condition:
             job = self._lookup(job_id)
             if job.view.status == "queued":
-                self._queue.remove(job_id)  # Не накапливаем tombstone при delete/submit в очереди.
+                self._queue.remove(job_id)
                 job.cancel.set()
                 self._finish(job, "cancelled")
             if job.done:
@@ -216,7 +211,7 @@ class JobManager:
             return job.view.model_copy(deep=True)
 
     def wait(self, job_id: str, *, timeout: float = 5.0) -> JobView:
-        """Программный интерфейс/тесты: без polling; REST GET никогда не ждёт завершения."""
+        """Ждёт завершения задания. REST API этот метод не использует."""
         with self._condition:
             job = self._lookup(job_id)
             if not self._condition.wait_for(lambda: job.done, timeout=timeout):
@@ -227,11 +222,11 @@ class JobManager:
         warnings = list(job.view.warnings)
         truncated = job.view.warnings_truncated
         for message in messages:
-            short = message[:1024]
-            truncated |= len(message) > 1024
+            short, cut = truncate(message, MAX_WARNING_LENGTH)
+            truncated |= cut
             if short in job.warning_keys:
                 continue
-            if len(warnings) == 100:
+            if len(warnings) == MAX_WARNINGS:
                 truncated = True
                 break
             warnings.append(short)
@@ -241,42 +236,31 @@ class JobManager:
         )
 
     @staticmethod
-    def _guard(job: _Job) -> None:
-        if job.cancel.is_set():
-            raise _Cancelled
+    def _progress(job: _Job, **changes: object) -> None:
+        job.view = job.view.model_copy(
+            update={"progress": job.view.progress.model_copy(update=changes)}
+        )
+
+    @staticmethod
+    def _set_minimization(job: _Job, index: int, **changes: object) -> None:
+        record = job.crashes[index]
+        job.crashes[index] = record.model_copy(
+            update={"minimization": record.minimization.model_copy(update=changes)}
+        )
 
     def _send(
         self, job: _Job, sender: HTTPSender, case: MutationCase, minimization: int | None = None
     ) -> SendResult:
         with self._condition:
-            p = job.view.progress
-            job.view = job.view.model_copy(
-                update={
-                    "progress": p.model_copy(
-                        update={
-                            "checks": p.checks + 1,
-                            "minimization_checks": p.minimization_checks
-                            + (minimization is not None),
-                        }
-                    )
-                }
-            )
-            self._warnings(
+            progress = job.view.progress
+            self._progress(
                 job,
-                (
-                    f"{case.request.method} {case.request.path}: {w.location} {w.path}: {w.message}"
-                    for w in case.request.warnings
-                ),
+                checks=progress.checks + 1,
+                minimization_checks=progress.minimization_checks + (minimization is not None),
             )
             if minimization is not None:
-                record = job.crashes[minimization]
-                job.crashes[minimization] = record.model_copy(
-                    update={
-                        "minimization": record.minimization.model_copy(
-                            update={"checks": record.minimization.checks + 1}
-                        )
-                    }
-                )
+                checks = job.crashes[minimization].minimization.checks
+                self._set_minimization(job, minimization, checks=checks + 1)
             self._condition.notify_all()
         try:
             result = sender.send(case)
@@ -292,19 +276,13 @@ class JobManager:
         if not minimized and result.is_crash:
             key = crash_key(result)
             if key is None:
-                raise InvalidCrashError("Отправитель вернул crash без сигнатуры или HTTP-цели")
+                raise InvalidCrashError("Отправитель вернул падение без сигнатуры или адреса")
         with self._condition:
             progress = job.view.progress
             if not minimized:
                 if key is not None:
                     self._group_crash(job, key, view)
-                field_name = {
-                    "response": "responses",
-                    "crash": "crashes",
-                    "unsendable": "unsendable",
-                    "serialization_error": "serialization_errors",
-                    "network_error": "network_errors",
-                }[result.outcome]
+                field_name = _OUTCOME_COUNTERS[result.outcome]
                 progress = progress.model_copy(
                     update={
                         "cases_checked": progress.cases_checked + 1,
@@ -317,7 +295,6 @@ class JobManager:
 
     @staticmethod
     def _group_crash(job: _Job, key: CrashKey, view: SendResultView) -> None:
-        # Под condition вместе со счётчиками _record; снимки повторов не накапливаются.
         index = job.crash_indices.get(key)
         if index is not None:
             record = job.crashes[index]
@@ -339,15 +316,12 @@ class JobManager:
     def _minimize_crash(self, job: _Job, result: SendResult, sender: HTTPSender) -> bool:
         options = job.target.options
         key = crash_key(result)
-        assert key is not None  # Проверено до регистрации исходного результата в _record.
+        assert key is not None
         with self._condition:
             index = job.crash_indices[key]
-            record = job.crashes[index]
-            if record.minimization.state != "pending":
+            if job.crashes[index].minimization.state != "pending":
                 return False
-            job.crashes[index] = record.model_copy(
-                update={"minimization": record.minimization.model_copy(update={"state": "running"})}
-            )
+            self._set_minimization(job, index, state="running")
             self._condition.notify_all()
         try:
             reduced = RequestMinimizer(max_checks=options.max_minimization_checks).minimize(
@@ -357,37 +331,30 @@ class JobManager:
             )
         except Exception as error:
             with self._condition:
-                job.crashes[index] = job.crashes[index].model_copy(
-                    update={
-                        "minimization": MinimizationView(
-                            state="failed",
-                            stop_reason="error",
-                            checks=job.crashes[index].minimization.checks,
-                            error=_error("minimization", error),
-                        )
-                    }
+                self._set_minimization(
+                    job,
+                    index,
+                    state="failed",
+                    stop_reason="error",
+                    error=_error("minimization", error),
                 )
             if isinstance(error, RequestMinimizationError):
                 return False
             raise
+        best = None if reduced.best is None else SendResultView.from_result(reduced.best)
         with self._condition:
-            job.crashes[index] = job.crashes[index].model_copy(
-                update={
-                    "minimization": MinimizationView(
-                        state="finished",
-                        stop_reason=reduced.stop_reason,
-                        checks=reduced.checks,
-                        best=None
-                        if reduced.best is None
-                        else SendResultView.from_result(reduced.best),
-                    )
-                }
+            self._set_minimization(
+                job,
+                index,
+                state="finished",
+                stop_reason=reduced.stop_reason,
+                checks=reduced.checks,
+                best=best,
             )
             self._condition.notify_all()
         return reduced.stop_reason == "target_unavailable"
 
     def _execute(self, job: _Job) -> JobStop:
-        self._guard(job)
         assert job.spec is not None
         spec, target, options = job.spec, job.target, job.target.options
         transport = None if self._transport_factory is None else self._transport_factory()
@@ -403,56 +370,37 @@ class JobManager:
         ) as sender:
             generator = RequestGenerator()
             for endpoint in spec.endpoints:
-                self._guard(job)
+                if job.cancel.is_set():
+                    return "cancelled"
                 with self._condition:
-                    job.view = job.view.model_copy(
-                        update={
-                            "progress": job.view.progress.model_copy(
-                                update={
-                                    "current_endpoint": EndpointView(
-                                        method=endpoint.method, path=endpoint.path
-                                    )
-                                }
-                            )
-                        }
+                    self._progress(
+                        job,
+                        current_endpoint=EndpointView(method=endpoint.method, path=endpoint.path),
                     )
                 remaining = options.max_cases - job.view.progress.cases_checked
-                warnings = generator.build_base(endpoint).warnings
+                base = generator.build_base(endpoint)
                 with self._condition:
                     self._warnings(
                         job,
                         (
                             f"{endpoint.method} {endpoint.path}: {w.location} {w.path}: {w.message}"
-                            for w in warnings
+                            for w in base.warnings
                         ),
                     )
-                iterator = generator.generate(endpoint, limit=remaining)
-                while True:
-                    self._guard(job)
-                    if job.view.progress.cases_checked >= options.max_cases:
-                        return "case_limit"
-                    try:
-                        case = next(iterator)
-                    except StopIteration:
-                        break
-                    self._guard(job)
+                for case in generator.generate(endpoint, limit=remaining, base=base):
+                    if job.cancel.is_set():
+                        return "cancelled"
                     result = self._send(job, sender, case)
                     if result.is_crash:
                         if self._minimize_crash(job, result, sender):
                             return "target_unavailable"
-                        self._guard(job)
                         if len(job.crashes) >= options.max_crashes:
                             return "crash_limit"
+                if job.view.progress.cases_checked >= options.max_cases:
+                    return "case_limit"
                 with self._condition:
-                    job.view = job.view.model_copy(
-                        update={
-                            "progress": job.view.progress.model_copy(
-                                update={
-                                    "endpoints_completed": job.view.progress.endpoints_completed + 1
-                                }
-                            )
-                        }
-                    )
+                    completed = job.view.progress.endpoints_completed
+                    self._progress(job, endpoints_completed=completed + 1)
             return "completed"
 
     def _finish(self, job: _Job, reason: JobStop, error: JobError | None = None) -> None:
@@ -469,7 +417,7 @@ class JobManager:
                 "progress": job.view.progress.model_copy(update={"current_endpoint": None}),
             }
         )
-        job.spec = None  # Освобождаем схему, завершённое задание хранит только результаты.
+        job.spec = None
         job.done = True
         if job.delete_requested:
             self._jobs.pop(job.view.id, None)
@@ -492,8 +440,6 @@ class JobManager:
                     failure = _error(
                         "target_unavailable", "Целевой API недоступен во время минимизации"
                     )
-            except _Cancelled:
-                reason = "cancelled"
             except TargetUnavailableError as error:
                 reason, failure = "target_unavailable", _error("target_unavailable", error)
             except RequestGenerationError as error:

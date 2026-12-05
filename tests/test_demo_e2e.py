@@ -1,5 +1,3 @@
-"""Оба приложения работают через реальные TCP/HTTP на loopback, без MockTransport."""
-
 import multiprocessing
 import socket
 import subprocess
@@ -34,8 +32,6 @@ def _no_external_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _serve(application: str, listener: socket.socket, ready: Connection) -> None:
-    """Отдельный процесс позволяет ограничить даже аварийное завершение теста."""
-
     class Server(uvicorn.Server):
         async def startup(self, sockets: list[socket.socket] | None = None) -> None:
             await super().startup(sockets=sockets)
@@ -75,7 +71,7 @@ def live_server(application: str) -> Iterator[str]:
     parent, child = context.Pipe(duplex=False)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))  # Порт резервируется до старта, без find-free-port race.
+        listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         process = context.Process(target=_serve, args=(application, listener, child))
         process.start()
@@ -95,11 +91,11 @@ def live_server(application: str) -> Iterator[str]:
         finally:
             parent.close()
             if process.is_alive():
-                process.terminate()  # SIGTERM обрабатывается Uvicorn: shutdown lifespan и клиентов.
+                process.terminate()
             process.join(5)
             forced = process.is_alive()
             if forced:
-                process.kill()  # Только аварийный fallback, не обычное завершение.
+                process.kill()
                 process.join(3)
             alive = process.is_alive()
             exitcode = process.exitcode
@@ -135,7 +131,7 @@ def replay(client: httpx.Client, view: RequestView) -> httpx.Response:
     return client.send(request)
 
 
-def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() -> None:
+def test_demo_end_to_end() -> None:
     with (
         live_server("rattle.demo:app") as target,
         live_server("rattle.api:app") as control,
@@ -156,7 +152,6 @@ def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() 
         data = JobCreate.model_validate_json(created.stdout)
         schema = client.get(target + "/openapi.json")
         assert schema.status_code == 200
-        # Точный ответ FastAPI, не статическая или исправленная копия.
         assert data.spec == schema.text
         assert data.base_url == target and data.availability_url == target + "/health"
         submitted = client.post("/jobs", json=data.model_dump(mode="json"))
@@ -214,7 +209,7 @@ def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() 
         assert client.get(location).status_code == 404
 
 
-def test_an_ordinary_422_is_not_recorded_as_a_crash_over_real_http() -> None:
+def test_422_is_not_crash() -> None:
     with (
         live_server("rattle.demo:app") as target,
         live_server("rattle.api:app") as control,
@@ -223,8 +218,6 @@ def test_an_ordinary_422_is_not_recorded_as_a_crash_over_real_http() -> None:
         ) as client,
     ):
         body = build_demo_job(target, client).model_dump(mode="json")
-        # Та же живая схема, но только первые варианты: отсутствующий path-параметр
-        # не отправляется, неверный тип item_id получает обычный 422 от FastAPI.
         body["options"]["max_cases"] = 2
         submitted = client.post("/jobs", json=body)
         assert submitted.status_code == 202
@@ -251,7 +244,7 @@ def test_an_ordinary_422_is_not_recorded_as_a_crash_over_real_http() -> None:
         assert client.delete(location).status_code == 204
 
 
-def test_servers_and_reserved_ports_are_released_when_the_test_body_fails() -> None:
+def test_servers_released_on_failure() -> None:
     pids = {child.pid for child in multiprocessing.active_children()}
     urls: list[str] = []
     with pytest.raises(RuntimeError, match="intentional test failure"):
@@ -267,7 +260,7 @@ def test_servers_and_reserved_ports_are_released_when_the_test_body_fails() -> N
             listener.bind(("127.0.0.1", port))
 
 
-def test_failed_server_startup_is_reported_and_the_process_is_joined() -> None:
+def test_failed_server_startup() -> None:
     pids = {child.pid for child in multiprocessing.active_children()}
     with pytest.raises(RuntimeError, match="Startup failed"):
         with live_server("rattle._does_not_exist:app"):

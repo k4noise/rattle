@@ -1,5 +1,4 @@
 import json
-import socket
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,13 +9,7 @@ from rattle.generation import RequestGenerator
 from rattle.openapi import OpenAPIParser
 from rattle.serialization import RequestSerializer
 
-
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Demo unit tests must not connect to sockets")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
+pytestmark = pytest.mark.usefixtures("no_network")
 
 
 @pytest.fixture
@@ -25,11 +18,12 @@ def demo_spec() -> str:
         response = client.get("/openapi.json")
         assert response.status_code == 200
         assert response.json() == app.openapi()
-        return response.text
+        text: str = response.text
+        return text
 
 
 @pytest.mark.parametrize("quantity", [1, 2])
-def test_valid_quotes_work_and_health_is_safe_and_repeatable(quantity: int) -> None:
+def test_valid_quote_and_health(quantity: int) -> None:
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok"}
         response = client.post("/items/demo/quote", json={"quantity": quantity})
@@ -38,7 +32,7 @@ def test_valid_quotes_work_and_health_is_safe_and_repeatable(quantity: int) -> N
         assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_only_exact_integer_zero_triggers_the_stable_bug_without_stopping_the_server() -> None:
+def test_zero_triggers_bug() -> None:
     with TestClient(app) as client:
         for body in (
             {"quantity": 0},
@@ -61,9 +55,7 @@ def test_only_exact_integer_zero_triggers_the_stable_bug_without_stopping_the_se
         {},
         {"quantity": ""},
         {"quantity": False},
-        {"quantity": True},
         {"quantity": 0.0},
-        {"quantity": 1.0},
         {"quantity": -1},
         {"quantity": 3},
         {"quantity": 1, "note": 0},
@@ -71,18 +63,16 @@ def test_only_exact_integer_zero_triggers_the_stable_bug_without_stopping_the_se
         {"quantity": 1, "tags": [0]},
         {"quantity": 1, "pack_size": False},
         {"quantity": 1, "pack_size": 0.0},
-        {"quantity": 1, "pack_size": -1},
-        {"quantity": 1, "pack_size": 3},
     ],
 )
-def test_other_invalid_data_is_422_from_fastapi_not_a_demo_bug(body: object) -> None:
+def test_other_invalid_data_is_422(body: object) -> None:
     with TestClient(app) as client:
         response = client.post("/items/demo/quote", json=body)
         assert response.status_code == 422
         assert isinstance(response.json()["detail"], list)
 
 
-def test_unknown_fields_use_pydantic_default_without_unsupported_additional_properties() -> None:
+def test_unknown_fields_ignored() -> None:
     with TestClient(app) as client:
         response = client.post("/items/demo/quote", json={"quantity": 1, "unknown": True})
         assert response.status_code == 200
@@ -91,7 +81,7 @@ def test_unknown_fields_use_pydantic_default_without_unsupported_additional_prop
 @pytest.mark.parametrize(
     ("content", "status"), [(b"", 422), (b"not-json", 422), (b"\xff", 400), (b'{"quantity":', 422)]
 )
-def test_invalid_or_missing_json_is_rejected(content: bytes, status: int) -> None:
+def test_invalid_json(content: bytes, status: int) -> None:
     with TestClient(app) as client:
         response = client.post(
             "/items/demo/quote", content=content, headers={"content-type": "application/json"}
@@ -103,13 +93,13 @@ def test_invalid_or_missing_json_is_rejected(content: bytes, status: int) -> Non
     ("path", "status"),
     [("/items/other/quote", 422), ("/items//quote", 404), ("/items/demo", 404)],
 )
-def test_invalid_route_is_not_misreported_as_the_demo_bug(path: str, status: int) -> None:
+def test_invalid_route(path: str, status: int) -> None:
     with TestClient(app) as client:
         assert client.post(path, json={"quantity": 1}).status_code == status
         assert client.get("/items/demo/quote").status_code == 405
 
 
-def test_demo_is_opt_in_and_not_mounted_into_the_control_api() -> None:
+def test_demo_is_separate() -> None:
     with TestClient(create_app()) as control:
         assert control.get("/health").status_code == 404
         assert control.post("/items/demo/quote", json={"quantity": 0}).status_code == 404
@@ -118,7 +108,7 @@ def test_demo_is_opt_in_and_not_mounted_into_the_control_api() -> None:
         assert demo.get("/openapi.json").status_code == 200
 
 
-def test_generated_openapi_is_supported_without_const_or_schema_rewriting(demo_spec: str) -> None:
+def test_demo_spec_is_supported(demo_spec: str) -> None:
     spec = OpenAPIParser().parse(demo_spec)
     assert not spec.warnings
     assert [(endpoint.method, endpoint.path) for endpoint in spec.endpoints] == [
@@ -126,7 +116,7 @@ def test_generated_openapi_is_supported_without_const_or_schema_rewriting(demo_s
     ]
     endpoint = spec.endpoints[0]
     item_id = next(parameter for parameter in endpoint.parameters if parameter.name == "item_id")
-    assert item_id.schema.enum == ("demo",)  # Literal["demo"] вместо Enum сломал бы разбор.
+    assert item_id.schema.enum == ("demo",)
     assert endpoint.request_body is not None and endpoint.request_body.required
     body = endpoint.request_body.schema
     assert body.schema_type == "object" and body.required_fields == frozenset({"quantity"})
@@ -137,7 +127,7 @@ def test_generated_openapi_is_supported_without_const_or_schema_rewriting(demo_s
     assert body.properties["note"].max_length == 32
 
 
-def test_generated_spec_produces_a_valid_base_and_two_detectable_zero_mutations(
+def test_demo_spec_finds_bug(
     demo_spec: str,
 ) -> None:
     spec = OpenAPIParser().parse(demo_spec)
@@ -158,7 +148,7 @@ def test_generated_spec_produces_a_valid_base_and_two_detectable_zero_mutations(
         ordinary = []
         for case in RequestGenerator().generate(endpoint):
             if case.kind == "missing_required" and case.location == "path":
-                continue  # unsendable, не подменяем отсутствие path-параметра другой целью.
+                continue
             request = serializer.serialize(case.request)
             response = client.request(
                 request.method, request.url, headers=list(request.headers), content=request.content

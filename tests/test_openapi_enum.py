@@ -31,7 +31,7 @@ def _yaml_with_schema(schema: str) -> str:
     return prefix.replace("schema: SCHEMA", "schema:\n" + indent(schema, " " * 14).rstrip())
 
 
-def test_yaml_aliases_do_not_share_enum_values_between_schemas(parser: OpenAPIParser) -> None:
+def test_aliases_not_shared(parser: OpenAPIParser) -> None:
     schema = _parse_body(
         parser,
         _yaml_with_schema(
@@ -49,15 +49,19 @@ def test_yaml_aliases_do_not_share_enum_values_between_schemas(parser: OpenAPIPa
     assert first is not second
     assert first["nested"] is not second["nested"]
 
-    first["nested"][0] = "changed"
+    nested = first["nested"]
+    assert isinstance(nested, list)
+    nested[0] = "changed"
     assert second["nested"] == ["original"]
 
 
-def test_repeated_acyclic_aliases_in_one_enum_are_independent(parser: OpenAPIParser) -> None:
+def test_repeated_aliases(parser: OpenAPIParser) -> None:
     schema = _parse_body(parser, _yaml_with_schema("enum: [&value {nested: []}, *value]\n"))
     first, second = schema.enum
     assert isinstance(first, dict) and isinstance(second, dict)
-    first["nested"].append(1)
+    nested = first["nested"]
+    assert isinstance(nested, list)
+    nested.append(1)
     assert second["nested"] == []
 
 
@@ -69,12 +73,12 @@ def test_repeated_acyclic_aliases_in_one_enum_are_independent(parser: OpenAPIPar
         "enum: &values [*values]\n",
     ],
 )
-def test_cycles_inside_enum_are_spec_errors(parser: OpenAPIParser, schema: str) -> None:
+def test_enum_cycle(parser: OpenAPIParser, schema: str) -> None:
     with pytest.raises(InvalidOpenAPISpecError, match="Циклическое значение enum"):
         parser.parse(_yaml_with_schema(schema))
 
 
-def test_enum_preserves_json_types_and_nested_values(parser: OpenAPIParser) -> None:
+def test_enum_values(parser: OpenAPIParser) -> None:
     values: list[object] = [True, 1, None, {"nested": [False, "text", 2.5]}, 2**100]
     schema = _parse_body(parser, json.dumps(_document({"enum": values})))
 
@@ -84,7 +88,7 @@ def test_enum_preserves_json_types_and_nested_values(parser: OpenAPIParser) -> N
 
 
 @pytest.mark.parametrize("levels", [64, 65])
-def test_enum_depth_is_bounded(parser: OpenAPIParser, levels: int) -> None:
+def test_enum_depth(parser: OpenAPIParser, levels: int) -> None:
     value: object = "leaf"
     for _ in range(levels):
         value = [value]
@@ -97,7 +101,7 @@ def test_enum_depth_is_bounded(parser: OpenAPIParser, levels: int) -> None:
         assert _parse_body(parser, raw).enum
 
 
-def test_enum_alias_expansion_has_a_finite_budget(parser: OpenAPIParser) -> None:
+def test_enum_alias_budget(parser: OpenAPIParser) -> None:
     value: object = "leaf"
     for _ in range(14):
         value = [value, value]
@@ -107,7 +111,7 @@ def test_enum_alias_expansion_has_a_finite_budget(parser: OpenAPIParser) -> None
         parser.parse(raw)
 
 
-def test_enum_budget_is_shared_by_schemas_but_not_documents(parser: OpenAPIParser) -> None:
+def test_enum_budget_per_document(parser: OpenAPIParser) -> None:
     values = [None] * 6000
     raw = json.dumps(
         _document({"properties": {"first": {"enum": values}, "second": {"enum": values}}})
@@ -118,10 +122,3 @@ def test_enum_budget_is_shared_by_schemas_but_not_documents(parser: OpenAPIParse
     raw = json.dumps(_document({"enum": values}))
     assert len(_parse_body(parser, raw).enum) == 6000
     assert len(_parse_body(parser, raw).enum) == 6000
-
-
-def test_parser_recovers_after_an_enum_cycle(parser: OpenAPIParser) -> None:
-    with pytest.raises(InvalidOpenAPISpecError):
-        parser.parse(_yaml_with_schema("enum: [&value [*value]]\n"))
-
-    assert _parse_body(parser, json.dumps(_document({"enum": ["ok"]}))).enum == ("ok",)

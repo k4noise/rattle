@@ -34,13 +34,11 @@ def _parse_schema(parser: OpenAPIParser, schema: object, version: str = "3.1.0")
         {"required": ["name"], "minimum": 1, "minLength": 2},
     ],
 )
-def test_missing_type_stays_unspecified(
-    parser: OpenAPIParser, version: str, schema: object
-) -> None:
+def test_missing_type(parser: OpenAPIParser, version: str, schema: object) -> None:
     assert _parse_schema(parser, schema, version).schema_type == "any"
 
 
-def test_constraints_are_retained_without_an_explicit_type(parser: OpenAPIParser) -> None:
+def test_constraints_without_type(parser: OpenAPIParser) -> None:
     schema = _parse_schema(
         parser,
         {
@@ -59,7 +57,7 @@ def test_constraints_are_retained_without_an_explicit_type(parser: OpenAPIParser
     assert schema.items.schema_type == "integer"
 
 
-def test_parser_does_not_rewrite_an_unsatisfiable_enum(parser: OpenAPIParser) -> None:
+def test_unsatisfiable_enum_kept(parser: OpenAPIParser) -> None:
     schema = _parse_schema(parser, {"type": "integer", "enum": ["abc"]})
 
     assert schema.schema_type == "integer"
@@ -67,38 +65,31 @@ def test_parser_does_not_rewrite_an_unsatisfiable_enum(parser: OpenAPIParser) ->
 
 
 @pytest.mark.parametrize(
-    "schema_type", [None, "string", "number", "integer", "array", "object", "boolean", "null"]
+    ("bounds", "expected"),
+    [
+        ({"minimum": 10, "maximum": 1}, {"minimum": 10, "maximum": 1}),
+        ({"minLength": 5, "maxLength": 2}, {"min_length": 5, "max_length": 2}),
+    ],
 )
-def test_inverted_numeric_bounds_are_preserved(
-    parser: OpenAPIParser, schema_type: str | None
-) -> None:
-    raw_schema: dict[str, object] = {"minimum": 10, "maximum": 1}
-    if schema_type is not None:
-        raw_schema["type"] = schema_type
-    schema = _parse_schema(parser, raw_schema)
-
-    assert schema.schema_type == (schema_type or "any")
-    assert schema.minimum == 10
-    assert schema.maximum == 1
-
-
 @pytest.mark.parametrize(
     "schema_type", [None, "string", "number", "integer", "array", "object", "boolean", "null"]
 )
-def test_inverted_string_bounds_are_preserved(
-    parser: OpenAPIParser, schema_type: str | None
+def test_inverted_bounds_kept(
+    parser: OpenAPIParser,
+    schema_type: str | None,
+    bounds: dict[str, object],
+    expected: dict[str, int],
 ) -> None:
-    raw_schema: dict[str, object] = {"minLength": 5, "maxLength": 2}
+    raw_schema: dict[str, object] = dict(bounds)
     if schema_type is not None:
         raw_schema["type"] = schema_type
     schema = _parse_schema(parser, raw_schema)
 
     assert schema.schema_type == (schema_type or "any")
-    assert schema.min_length == 5
-    assert schema.max_length == 2
+    assert {name: getattr(schema, name) for name in expected} == expected
 
 
-def test_inverted_numeric_bounds_do_not_remove_a_nullable_alternative(
+def test_inverted_bounds_nullable(
     parser: OpenAPIParser,
 ) -> None:
     schema = _parse_schema(parser, {"type": ["integer", "null"], "minimum": 10, "maximum": 1})
@@ -118,8 +109,6 @@ def test_inverted_numeric_bounds_do_not_remove_a_nullable_alternative(
         ({"maxLength": 1.5}, "maxLength"),
     ],
 )
-def test_bound_keywords_still_require_well_formed_values(
-    parser: OpenAPIParser, schema: object, message: str
-) -> None:
+def test_bad_bounds(parser: OpenAPIParser, schema: object, message: str) -> None:
     with pytest.raises(InvalidOpenAPISpecError, match=message):
         _parse_schema(parser, schema)

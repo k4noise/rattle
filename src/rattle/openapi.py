@@ -1,8 +1,7 @@
-"""Разбор поддерживаемого подмножества OpenAPI 3.0/3.1 в модели запросов."""
-
 import math
 import re
 from dataclasses import replace
+from typing import TypeGuard, get_args
 from urllib.parse import unquote
 
 from rattle._document import load_document
@@ -10,11 +9,13 @@ from rattle.exceptions import InvalidOpenAPISpecError
 from rattle.models import (
     EndpointSpec,
     HttpMethod,
+    JSONValue,
     OpenAPISpec,
     ParameterSpec,
     ParamLocation,
     RequestBodySpec,
     SchemaSpec,
+    SchemaType,
 )
 
 _Reference = tuple[str, ...]
@@ -38,7 +39,7 @@ _PARAMETER_STYLES: dict[ParamLocation, str] = {
     "header": "simple",
     "cookie": "form",
 }
-_TYPES = frozenset({"object", "array", "string", "integer", "number", "boolean", "null"})
+_TYPES = frozenset(get_args(SchemaType)) - {"any"}
 _ANNOTATIONS = frozenset(
     {
         "title",
@@ -71,6 +72,7 @@ _SCHEMA_KEYS = _ANNOTATIONS | {
     "anyOf",
     "allOf",
 }
+_RESERVED_HEADERS = frozenset({"accept", "content-type", "authorization"})
 _PATH_METADATA = frozenset({"summary", "description", "servers", "parameters"})
 _MAX_DEPTH = 64
 _MAX_SCHEMA_NODES = 10_000
@@ -78,10 +80,10 @@ _MAX_ENUM_NODES = 10_000
 
 
 class OpenAPIParser:
-    """Переиспользуемый парсер: состояние документа не хранится между вызовами."""
+    """Парсер OpenAPI. Между вызовами ничего не хранит"""
 
     def parse(self, raw_spec: str | bytes) -> OpenAPISpec:
-        """Читает JSON/YAML; ошибки входа оборачивает в InvalidOpenAPISpecError."""
+        """Разбирает JSON или YAML. Ошибки входа превращает в `InvalidOpenAPISpecError`"""
         try:
             text = raw_spec.decode("utf-8-sig") if isinstance(raw_spec, bytes) else raw_spec
         except UnicodeDecodeError as error:
@@ -98,7 +100,7 @@ class OpenAPIParser:
 
 
 class _DocumentParser:
-    """Контекст одного разбора: корень для $ref, предупреждения и бюджет обхода."""
+    """Состояние одного разбора: корень документа, предупреждения и лимит обхода"""
 
     def __init__(self, root: dict[str, object]) -> None:
         self._root = root
@@ -110,8 +112,6 @@ class _DocumentParser:
         version = self._root.get("openapi")
         if not isinstance(version, str) or re.fullmatch(r"3\.[01]\.\d+", version) is None:
             raise InvalidOpenAPISpecError("Поддерживаются схемы версии OpenAPI 3.0.x и 3.1.x")
-        info = _mapping(self._root.get("info", {}), "Раздел info")
-        title = _text(info, "title") or ""
         paths = _mapping(self._root.get("paths"), "Раздел paths")
         endpoints: list[EndpointSpec] = []
         for path, raw_item in paths.items():
@@ -150,16 +150,12 @@ class _DocumentParser:
                         path=path,
                         parameters=parameters,
                         request_body=self._body(operation.get("requestBody"), operation_label),
-                        operation_id=_text(operation, "operationId"),
                     )
                 )
         if not endpoints:
             raise InvalidOpenAPISpecError("В OpenAPI-схеме не найдено ни одного эндпоинта")
         return OpenAPISpec(
-            version=version,
-            title=title,
-            endpoints=tuple(endpoints),
-            warnings=tuple(self._warnings),
+            endpoints=tuple(endpoints), warnings=tuple(dict.fromkeys(self._warnings))
         )
 
     def _parameters(self, raw: object, context: str) -> list[ParameterSpec]:
@@ -180,7 +176,7 @@ class _DocumentParser:
                 raise InvalidOpenAPISpecError(
                     f"Неподдерживаемое расположение параметра: {location!r}"
                 )
-            if location == "header" and name.lower() in {"accept", "content-type", "authorization"}:
+            if location == "header" and name.lower() in _RESERVED_HEADERS:
                 self._warnings.append(
                     f"{context}: пропущен зарезервированный header-параметр {name}"
                 )
@@ -224,24 +220,18 @@ class _DocumentParser:
         assert body is not None
         required = _boolean(body, "required")
         content = _mapping(body.get("content"), "Раздел requestBody.content")
-        for exact in (True, False):
-            for media_type, value in content.items():
-                base_type = media_type.split(";", 1)[0].strip().lower()
-                if (exact and base_type == "application/json") or (
-                    not exact
-                    and base_type.startswith("application/")
-                    and base_type.endswith("+json")
-                ):
-                    media = _mapping(value, f"Описание {media_type}")
-                    return RequestBodySpec(
-                        required=required,
-                        content_type=media_type,
-                        schema=self._schema(media.get("schema", {}), refs),
-                    )
-        self._warnings.append(
-            f"{operation}: пропущено не-JSON тело ({', '.join(content) or 'пустой content'})"
+        media_type = _json_media_type(content)
+        if media_type is None:
+            self._warnings.append(
+                f"{operation}: пропущено не-JSON тело ({', '.join(content) or 'пустой content'})"
+            )
+            return None
+        media = _mapping(content[media_type], f"Описание {media_type}")
+        return RequestBodySpec(
+            required=required,
+            content_type=media_type,
+            schema=self._schema(media.get("schema", {}), refs),
         )
-        return None
 
     def _schema(
         self, raw: object, active_refs: frozenset[_Reference] = frozenset(), depth: int = 0
@@ -254,11 +244,7 @@ class _DocumentParser:
         node, refs = self._resolve(_mapping(raw, "Описание схемы"), active_refs)
         if node is None:
             return SchemaSpec(is_recursive=True)
-        unsupported = {key for key in node if key not in _SCHEMA_KEYS and not key.startswith("x-")}
-        if unsupported:
-            raise InvalidOpenAPISpecError(
-                f"Неподдерживаемые поля схемы: {', '.join(sorted(unsupported))}"
-            )
+        _reject_unknown(node, _SCHEMA_KEYS, "Неподдерживаемые поля схемы")
         nullable = _boolean(node, "nullable")
         composed = self._composition(node, refs, depth)
         if composed is not None:
@@ -269,20 +255,15 @@ class _DocumentParser:
             for name, value in _mapping(node.get("properties", {}), "Раздел properties").items()
         }
         items = self._schema(node["items"], refs, depth + 1) if "items" in node else None
-        enum: tuple[object, ...] = ()
+        enum: tuple[JSONValue, ...] = ()
         if "enum" in node:
             raw_enum = node["enum"]
             if not isinstance(raw_enum, list) or not raw_enum:
                 raise InvalidOpenAPISpecError("enum должен быть непустым списком")
             enum = tuple(self._enum_value(value) for value in raw_enum)
-        raw_required = node.get("required", [])
-        if not isinstance(raw_required, list):
+        required = node.get("required", [])
+        if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
             raise InvalidOpenAPISpecError("required должен быть списком имён полей")
-        required: set[str] = set()
-        for name in raw_required:
-            if not isinstance(name, str):
-                raise InvalidOpenAPISpecError("Имена в required должны быть строками")
-            required.add(name)
         minimum, maximum = _number(node, "minimum"), _number(node, "maximum")
         min_length, max_length = _length(node, "minLength"), _length(node, "maxLength")
         return SchemaSpec(
@@ -302,8 +283,8 @@ class _DocumentParser:
 
     def _enum_value(
         self, value: object, active: frozenset[int] = frozenset(), depth: int = 0
-    ) -> object:
-        """Копирует JSON-значение по вхождениям, не сохраняя YAML aliasing."""
+    ) -> JSONValue:
+        """Копирует значение `enum`, чтобы YAML-алиасы не давали общих объектов"""
         if depth > _MAX_DEPTH:
             raise InvalidOpenAPISpecError("Превышена допустимая глубина enum")
         self._enum_nodes += 1
@@ -334,18 +315,10 @@ class _DocumentParser:
             return None
         if len(keywords) != 1:
             raise InvalidOpenAPISpecError("Сочетание anyOf и allOf не поддерживается")
-        keyword = next(iter(keywords))
-        siblings = {
-            key
-            for key in node
-            if key not in _ANNOTATIONS
-            and key not in {keyword, "nullable"}
-            and not key.startswith("x-")
-        }
-        if siblings:
-            raise InvalidOpenAPISpecError(
-                f"Не поддерживаются поля рядом с {keyword}: {', '.join(sorted(siblings))}"
-            )
+        keyword = keywords.pop()
+        _reject_unknown(
+            node, _ANNOTATIONS | {keyword, "nullable"}, f"Не поддерживаются поля рядом с {keyword}"
+        )
         branches = node[keyword]
         if not isinstance(branches, list):
             raise InvalidOpenAPISpecError(f"{keyword} должен быть списком")
@@ -358,8 +331,6 @@ class _DocumentParser:
             if len(nulls) == 1 and len(others) == 1 and nulls[0].keys() <= _ANNOTATIONS | {"type"}:
                 inner = self._schema(others[0], refs, depth + 1)
                 enum = inner.enum
-                # enum относится к этой ветви, а отдельная ветвь null всегда допустима.
-                # Для type: [T, "null"] общий enum, наоборот, остаётся пересечением.
                 if enum and all(value is not None for value in enum):
                     enum = (*enum, self._enum_value(None))
                 return replace(inner, nullable=True, enum=enum)
@@ -368,7 +339,7 @@ class _DocumentParser:
     def _resolve(
         self, node: dict[str, object], active_refs: frozenset[_Reference] = frozenset()
     ) -> tuple[dict[str, object] | None, frozenset[_Reference]]:
-        """None означает рекурсивное поле; цикл чистых алиасов является ошибкой."""
+        """Разворачивает `$ref`. `None` значит рекурсивное поле, цикл из одних ссылок — ошибка"""
         chain: set[_Reference] = set()
         current = node
         next_refs = active_refs
@@ -376,15 +347,7 @@ class _DocumentParser:
             reference = current["$ref"]
             if not isinstance(reference, str):
                 raise InvalidOpenAPISpecError("Значение $ref должно быть строкой")
-            siblings = {
-                key
-                for key in current
-                if key != "$ref" and key not in _ANNOTATIONS and not key.startswith("x-")
-            }
-            if siblings:
-                raise InvalidOpenAPISpecError(
-                    f"Не поддерживаются поля рядом с $ref: {', '.join(sorted(siblings))}"
-                )
+            _reject_unknown(current, _ANNOTATIONS | {"$ref"}, "Не поддерживаются поля рядом с $ref")
             tokens = _reference_tokens(reference)
             if tokens in chain:
                 raise InvalidOpenAPISpecError(f"Циклическая ссылка $ref: {reference}")
@@ -435,6 +398,17 @@ def _reference_tokens(reference: str) -> _Reference:
     return tuple(token.replace("~1", "/").replace("~0", "~") for token in tokens)
 
 
+def _json_media_type(content: dict[str, object]) -> str | None:
+    bases = {media_type: media_type.split(";", 1)[0].strip().lower() for media_type in content}
+    exact = [media for media, base in bases.items() if base == "application/json"]
+    suffixed = [
+        media
+        for media, base in bases.items()
+        if base.startswith("application/") and base.endswith("+json")
+    ]
+    return next(iter(exact + suffixed), None)
+
+
 def _mapping(value: object, label: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise InvalidOpenAPISpecError(f"{label} должен быть объектом")
@@ -444,6 +418,12 @@ def _mapping(value: object, label: str) -> dict[str, object]:
             raise InvalidOpenAPISpecError(f"{label}: ключи должны быть строками")
         result[key] = item
     return result
+
+
+def _reject_unknown(node: dict[str, object], known: frozenset[str], message: str) -> None:
+    unknown = sorted(key for key in node if key not in known and not key.startswith("x-"))
+    if unknown:
+        raise InvalidOpenAPISpecError(f"{message}: {', '.join(unknown)}")
 
 
 def _text(node: dict[str, object], key: str) -> str | None:
@@ -482,15 +462,19 @@ def _length(node: dict[str, object], key: str) -> int | None:
     return value
 
 
-def _schema_type(node: dict[str, object]) -> tuple[str, bool]:
+def _is_schema_type(value: object) -> TypeGuard[SchemaType]:
+    return isinstance(value, str) and value in _TYPES
+
+
+def _schema_type(node: dict[str, object]) -> tuple[SchemaType, bool]:
     if "type" not in node:
         return "any", False
     value = node["type"]
-    if isinstance(value, str) and value in _TYPES:
+    if _is_schema_type(value):
         return value, value == "null"
     if isinstance(value, list) and len(value) == 2 and "null" in value:
-        others = [item for item in value if isinstance(item, str) and item != "null"]
-        if len(others) == 1 and others[0] in _TYPES:
+        others = [item for item in value if item != "null"]
+        if len(others) == 1 and _is_schema_type(others[0]):
             return others[0], True
     raise InvalidOpenAPISpecError(f"Неподдерживаемое значение type: {value!r}")
 

@@ -1,14 +1,12 @@
 import json
-import socket
 from base64 import b64decode
-from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import replace
 from threading import Event, Thread
 
 import httpx
 import pytest
+from support import TrackedTransport, managed
 
 from rattle.exceptions import (
     InvalidOpenAPISpecError,
@@ -19,6 +17,8 @@ from rattle.exceptions import (
 from rattle.job_models import JobCreate, JobOptions
 from rattle.jobs import JobManager
 from rattle.openapi import OpenAPIParser
+
+pytestmark = pytest.mark.usefixtures("no_network")
 
 SPEC = """openapi: 3.0.3
 paths:
@@ -42,39 +42,7 @@ def data(*, spec: str = SPEC, prefix: str = "", **options: object) -> JobCreate:
     )
 
 
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Job tests must not connect to sockets")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
-
-
-class TrackedTransport(httpx.MockTransport):
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
-        super().close()
-
-
-@contextmanager
-def managed(
-    handler: Callable[[httpx.Request], httpx.Response], *, max_jobs: int = 8
-) -> Iterator[tuple[JobManager, list[TrackedTransport]]]:
-    transports: list[TrackedTransport] = []
-
-    def factory() -> TrackedTransport:
-        transport = TrackedTransport(handler)
-        transports.append(transport)
-        return transport
-
-    with JobManager(max_jobs=max_jobs, transport_factory=factory) as manager:
-        yield manager, transports
-    assert all(transport.closed for transport in transports)
-
-
-def test_sequential_pipeline_completes_and_returns_independent_status_snapshots() -> None:
+def test_job_completes() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -101,7 +69,7 @@ def test_sequential_pipeline_completes_and_returns_independent_status_snapshots(
             manager.get(result.id)
 
 
-def test_invalid_spec_does_not_reserve_capacity_or_open_a_client() -> None:
+def test_invalid_spec_frees_slot() -> None:
     with managed(lambda request: httpx.Response(200), max_jobs=1) as (manager, transports):
         with pytest.raises(InvalidOpenAPISpecError):
             manager.submit(data(spec="not an OpenAPI document"))
@@ -114,7 +82,7 @@ def test_invalid_spec_does_not_reserve_capacity_or_open_a_client() -> None:
         manager.wait(manager.submit(data(max_cases=1)).id)
 
 
-def test_jobs_run_fifo_and_only_one_job_owns_a_client_at_a_time() -> None:
+def test_jobs_run_in_order() -> None:
     entered, release = Event(), Event()
     paths: list[str] = []
 
@@ -143,7 +111,7 @@ def test_jobs_run_fifo_and_only_one_job_owns_a_client_at_a_time() -> None:
             release.set()
 
 
-def test_queued_deletion_frees_capacity_without_tombstones_or_target_io() -> None:
+def test_delete_queued_job() -> None:
     entered, release = Event(), Event()
     calls: list[httpx.Request] = []
 
@@ -179,7 +147,7 @@ def test_queued_deletion_frees_capacity_without_tombstones_or_target_io() -> Non
 
 
 @pytest.mark.parametrize("max_cases", [1, 2])
-def test_primary_case_budget_is_global_and_does_not_run_an_extra_case(max_cases: int) -> None:
+def test_case_limit(max_cases: int) -> None:
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -192,7 +160,7 @@ def test_primary_case_budget_is_global_and_does_not_run_an_extra_case(max_cases:
         assert len(calls) == result.progress.checks == max_cases
 
 
-def test_crash_is_minimized_and_only_primary_crashes_count_towards_the_limit() -> None:
+def test_crash_minimized() -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -220,7 +188,7 @@ def test_crash_is_minimized_and_only_primary_crashes_count_towards_the_limit() -
         assert len(calls) == result.progress.checks == 1 + crash.minimization.checks
 
 
-def test_disabled_minimization_does_not_replay_mutations() -> None:
+def test_minimization_disabled() -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -234,7 +202,7 @@ def test_disabled_minimization_does_not_replay_mutations() -> None:
         assert minimized.best is None and minimized.checks == 0 and len(calls) == 1
 
 
-def test_non_reproducible_crash_retains_original_but_does_not_fabricate_best() -> None:
+def test_crash_not_reproduced() -> None:
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -250,7 +218,7 @@ def test_non_reproducible_crash_retains_original_but_does_not_fabricate_best() -
 
 
 @pytest.mark.parametrize("during_minimization", [False, True])
-def test_target_unavailability_retains_final_attempt_and_best(during_minimization: bool) -> None:
+def test_target_unavailable(during_minimization: bool) -> None:
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -277,7 +245,7 @@ def test_target_unavailability_retains_final_attempt_and_best(during_minimizatio
             assert result.progress.cases_checked == result.progress.network_errors == calls == 2
 
 
-def test_shutdown_cancels_minimization_between_checks_keeps_best_and_closes_client() -> None:
+def test_shutdown_during_minimization() -> None:
     entered, release = Event(), Event()
     calls = 0
     transports: list[TrackedTransport] = []
@@ -324,7 +292,7 @@ def test_shutdown_cancels_minimization_between_checks_keeps_best_and_closes_clie
             closer.join(4)
 
 
-def test_unshippable_path_mutation_is_counted_but_never_sent_or_classified_as_a_crash() -> None:
+def test_unsendable_case() -> None:
     spec = """openapi: 3.0.3
 paths:
   /items/{id}:
@@ -345,12 +313,12 @@ paths:
         assert len(calls) == result.progress.cases_checked - 1
 
 
-def test_generation_failure_is_explicit_and_does_not_kill_the_worker() -> None:
+def test_generation_error() -> None:
     with managed(lambda request: httpx.Response(200)) as (manager, transports):
         bad = manager.submit(
             data(
                 spec=SPEC.replace(
-                    "type: integer, minimum: 1", "type: string, pattern: x, minimum: 1"
+                    "type: integer, minimum: 1, maximum: 3", "type: string, pattern: x, minimum: 1"
                 )
             )
         )
@@ -362,7 +330,7 @@ def test_generation_failure_is_explicit_and_does_not_kill_the_worker() -> None:
         assert good.status == "completed"
 
 
-def test_internal_transport_error_is_not_reported_as_an_api_crash() -> None:
+def test_internal_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise RuntimeError("transport programming bug")
 
@@ -373,7 +341,7 @@ def test_internal_transport_error_is_not_reported_as_an_api_crash() -> None:
         assert manager.get_crashes(result.id).total == 0
 
 
-def test_diagnostics_are_bounded_explicit_and_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_warnings_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = OpenAPIParser().parse(SPEC)
 
     def parse(self: OpenAPIParser, raw: str | bytes) -> object:
@@ -387,7 +355,7 @@ def test_diagnostics_are_bounded_explicit_and_preserved(monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("location", ["query", "header", "cookie", "body"])
-def test_empty_generation_preserves_base_warnings_without_sending(location: str) -> None:
+def test_warnings_without_cases(location: str) -> None:
     schema = {"type": "integer", "enum": ["abc"]}
     operation = (
         {"requestBody": {"content": {"application/json": {"schema": schema}}}}
@@ -413,7 +381,7 @@ def test_empty_generation_preserves_base_warnings_without_sending(location: str)
         assert transports[0].closed
 
 
-def test_empty_endpoint_warnings_survive_checks_of_the_next_endpoint() -> None:
+def test_warnings_kept_for_next_endpoint() -> None:
     spec = """openapi: 3.0.3
 paths:
   /empty:
@@ -439,7 +407,7 @@ paths:
         assert len(result.warnings) == 1 and result.warnings[0].startswith("GET /empty: query ")
 
 
-def test_base_and_case_warnings_are_deduplicated_but_endpoint_scoped() -> None:
+def test_warnings_deduplicated() -> None:
     parameters = [
         {"name": "q", "in": "query", "schema": {"type": "integer", "enum": ["abc"]}},
         {"name": "n", "in": "query", "required": True, "schema": {"type": "integer"}},
@@ -458,7 +426,7 @@ def test_base_and_case_warnings_are_deduplicated_but_endpoint_scoped() -> None:
         assert result.warnings[1].startswith("GET /two: query ('q',): ")
 
 
-def test_empty_generation_diagnostics_use_the_same_storage_budget() -> None:
+def test_base_warnings_limit() -> None:
     parameters = [
         {"name": f"q{i}", "in": "query", "schema": {"type": "integer", "enum": ["abc"]}}
         for i in range(105)
@@ -473,7 +441,7 @@ def test_empty_generation_diagnostics_use_the_same_storage_budget() -> None:
         assert all(len(warning) <= 1024 for warning in result.warnings)
 
 
-def test_concurrent_submit_reserves_capacity_while_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_slot_reserved_while_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     entered, release = Event(), Event()
     original = OpenAPIParser.parse
 
@@ -495,12 +463,12 @@ def test_concurrent_submit_reserves_capacity_while_parsing(monkeypatch: pytest.M
             manager.wait(future.result(timeout=4).id)
 
 
-def test_reservation_becomes_a_stored_job_atomically(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_reservation_becomes_job(monkeypatch: pytest.MonkeyPatch) -> None:
     with managed(lambda request: httpx.Response(200), max_jobs=1) as (manager, _):
         notify = manager._condition.notify_all
 
         def assert_capacity() -> None:
-            assert len(manager._jobs) + manager._reservations <= manager._max_jobs
+            assert len(manager._jobs) + manager._reserved <= manager._max_jobs
             notify()
 
         monkeypatch.setattr(manager._condition, "notify_all", assert_capacity)
@@ -508,7 +476,7 @@ def test_reservation_becomes_a_stored_job_atomically(monkeypatch: pytest.MonkeyP
         assert result.status == "completed"
 
 
-def test_manager_lifetime_and_unknown_jobs() -> None:
+def test_manager_lifetime() -> None:
     manager = JobManager()
     with pytest.raises(JobManagerClosedError):
         manager.submit(data())
@@ -526,6 +494,6 @@ def test_manager_lifetime_and_unknown_jobs() -> None:
 
 
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
-def test_invalid_job_capacity(limit: int) -> None:
+def test_invalid_capacity(limit: int) -> None:
     with pytest.raises(ValueError):
         JobManager(max_jobs=limit)

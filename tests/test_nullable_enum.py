@@ -44,9 +44,7 @@ def _union(branch: dict[str, object], *, reverse: bool = False) -> dict[str, obj
 
 @pytest.mark.parametrize("version", ["3.0.3", "3.1.0"])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_anyof_branch_enum_and_common_enum_remain_distinguishable(
-    version: str, reverse: bool
-) -> None:
+def test_branch_and_common_enum(version: str, reverse: bool) -> None:
     union = _schema(
         _endpoint(_union({"type": "string", "enum": ["x"]}, reverse=reverse), version=version)
     )
@@ -60,7 +58,7 @@ def test_anyof_branch_enum_and_common_enum_remain_distinguishable(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_union_null_is_not_reported_as_an_outside_enum_mutation(reverse: bool) -> None:
+def test_null_not_outside_enum(reverse: bool) -> None:
     endpoint = _endpoint(_union({"type": "string", "enum": ["x"]}, reverse=reverse))
     generator = RequestGenerator()
     assert generator.build_base(endpoint).body == "x"
@@ -69,7 +67,7 @@ def test_union_null_is_not_reported_as_an_outside_enum_mutation(reverse: bool) -
     assert all(case.request.body not in ("x", None) for case in cases if case.request.has_body)
 
 
-def test_common_enum_still_excludes_null_even_with_a_nullable_type() -> None:
+def test_common_enum_excludes_null() -> None:
     endpoint = _endpoint({"type": ["string", "null"], "enum": ["x"]})
     cases = list(RequestGenerator().generate(endpoint))
     outside = next(case for case in cases if case.kind == "outside_enum")
@@ -88,7 +86,7 @@ def test_common_enum_still_excludes_null_even_with_a_nullable_type() -> None:
         {"type": "array", "enum": [["x"]], "items": {"type": "integer"}},
     ],
 )
-def test_impossible_non_null_branch_does_not_remove_a_separate_null_branch(
+def test_null_branch_kept(
     branch: dict[str, object],
 ) -> None:
     endpoint = _endpoint(_union(branch))
@@ -100,19 +98,19 @@ def test_impossible_non_null_branch_does_not_remove_a_separate_null_branch(
     assert all(case.request.body is not None for case in cases if case.request.has_body)
 
 
-def test_impossible_nullable_type_with_a_common_enum_still_has_no_example() -> None:
+def test_impossible_nullable_enum() -> None:
     endpoint = _endpoint({"type": ["string", "null"], "enum": ["x"], "minLength": 2})
     with pytest.raises(NoExampleError):
         RequestGenerator().build_base(endpoint)
 
 
 @pytest.mark.parametrize("enum", [["x", None], [None, "x"], [None]])
-def test_an_explicit_null_in_the_branch_enum_is_not_added_twice(enum: list[object]) -> None:
+def test_null_not_added_twice(enum: list[object]) -> None:
     endpoint = _endpoint(_union({"type": "string", "enum": enum}))
     assert _schema(endpoint).enum == tuple(enum)
 
 
-def test_null_union_survives_refs_allof_and_nested_anyof_without_changing_other_uses() -> None:
+def test_null_union_through_refs() -> None:
     spec = OpenAPIParser().parse("""
 openapi: 3.1.0
 components:
@@ -151,7 +149,7 @@ paths:
     assert outside.request.body["original"] == "x"
 
 
-def test_nested_nullable_enum_can_match_an_explicit_null_from_an_outer_enum() -> None:
+def test_nested_nullable_enum() -> None:
     endpoint = _endpoint(
         {
             "type": "array",
@@ -165,7 +163,7 @@ def test_nested_nullable_enum_can_match_an_explicit_null_from_an_outer_enum() ->
     assert all(case.request.body != [None] for case in cases if case.request.has_body)
 
 
-def test_boolean_enum_covering_the_union_has_no_outside_enum_case() -> None:
+def test_full_boolean_enum() -> None:
     endpoint = _endpoint(_union({"type": "boolean", "enum": [False, True]}))
     assert [case.kind for case in RequestGenerator().generate(endpoint)] == [
         "missing_required",
@@ -178,7 +176,7 @@ def test_boolean_enum_covering_the_union_has_no_outside_enum_case() -> None:
     assert outside.request.body is None and outside.request.has_body is True
 
 
-def test_common_nullable_enum_inside_anyof_retains_its_existing_restrictions() -> None:
+def test_nullable_enum_in_anyof() -> None:
     branch = {"type": ["string", "null"], "enum": ["x"], "minLength": 2}
     request = RequestGenerator().build_base(_endpoint(_union(branch)))
     assert request.body is None and request.has_body is True

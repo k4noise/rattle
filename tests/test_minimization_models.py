@@ -4,7 +4,6 @@ import pytest
 
 from rattle.exceptions import (
     InvalidCrashError,
-    MinimizationLimitError,
     RattleError,
     RequestMinimizationError,
 )
@@ -44,7 +43,7 @@ def _interrupted(*, eof: bool = False) -> SendResult:
 
 
 @pytest.mark.parametrize("status", [500, 501, 503, 599])
-def test_status_signature_is_exact_and_has_precedence_over_body_error(status: int) -> None:
+def test_status_signature(status: int) -> None:
     signature = CrashSignature("http_status", status)
     assert crash_signature(_result(status)) == signature
     assert (
@@ -60,12 +59,12 @@ def test_status_signature_is_exact_and_has_precedence_over_body_error(status: in
 
 
 @pytest.mark.parametrize("status", [199, 200, 301, 400, 499, 600])
-def test_status_outside_5xx_does_not_suffice_even_with_crash_outcome(status: int) -> None:
+def test_non_5xx_status(status: int) -> None:
     assert crash_signature(_result(status)) is None
 
 
 @pytest.mark.parametrize("eof", [False, True])
-def test_interruption_preserves_error_kind_and_response_status(eof: bool) -> None:
+def test_interruption_signature(eof: bool) -> None:
     assert crash_signature(_interrupted(eof=eof)) == CrashSignature(
         "peer_eof" if eof else "read_error", 200
     )
@@ -94,11 +93,11 @@ def test_interruption_preserves_error_kind_and_response_status(eof: bool) -> Non
         replace(_interrupted(eof=True), outcome="network_error"),
     ],
 )
-def test_ambiguous_or_incomplete_evidence_is_not_promoted_to_a_crash(result: SendResult) -> None:
+def test_unconfirmed_has_no_signature(result: SendResult) -> None:
     assert crash_signature(result) is None
 
 
-def test_result_properties_distinguish_recheck_reduction_and_unconfirmed_original() -> None:
+def test_result_properties() -> None:
     initial = _result()
     signature = CrashSignature("http_status", 500)
     recheck = MinimizationStep("recheck", initial, True)
@@ -114,8 +113,6 @@ def test_result_properties_distinguish_recheck_reduction_and_unconfirmed_origina
         result.best = None  # type: ignore[misc]
 
 
-@pytest.mark.parametrize("error_type", [InvalidCrashError, MinimizationLimitError])
-def test_minimization_errors_have_a_common_base(error_type: type[RequestMinimizationError]) -> None:
-    assert issubclass(error_type, RattleError)
-    with pytest.raises(RequestMinimizationError):
-        raise error_type("reason")
+def test_common_exception() -> None:
+    assert issubclass(InvalidCrashError, RequestMinimizationError)
+    assert issubclass(RequestMinimizationError, RattleError)

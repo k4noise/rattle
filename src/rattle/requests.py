@@ -1,11 +1,8 @@
-"""Данные запросов до HTTP-сериализации; frozen не замораживает вложенный JSON."""
-
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
-from rattle.models import HttpMethod, ParamLocation
+from rattle.models import HttpMethod, JSONValue, ParamLocation
 
-JSONValue: TypeAlias = str | int | float | bool | None | list["JSONValue"] | dict[str, "JSONValue"]
 JSONPath: TypeAlias = tuple[str | int, ...]
 MutationKind = Literal[
     "missing_required",
@@ -16,12 +13,14 @@ MutationKind = Literal[
     "too_short",
     "too_long",
 ]
-MutationLocation = Literal["path", "query", "header", "cookie", "body"]
+MutationLocation = Literal[ParamLocation, "body"]
 GenerationWarningKind = Literal["omitted_optional", "empty_array"]
 
 
 @dataclass(frozen=True)
 class RequestParameter:
+    """Параметр запроса со значением"""
+
     name: str
     location: ParamLocation
     value: JSONValue
@@ -32,7 +31,7 @@ class RequestParameter:
 
 @dataclass(frozen=True)
 class GenerationWarning:
-    """Причина пропуска при построении базы; путь имеет формат MutationCase.path."""
+    """Предупреждение при построении базового запроса"""
 
     kind: GenerationWarningKind
     location: MutationLocation
@@ -42,12 +41,7 @@ class GenerationWarning:
 
 @dataclass(frozen=True)
 class RequestData:
-    """Данные до HTTP: path — шаблон, has_body отличает отсутствие тела от JSON null.
-
-    Удаление path-параметра — логическая мутация, не инструкция удалить сегмент URL.
-    HTTP-отправитель возвращает unsendable, если значение path-параметра отсутствует.
-    warnings описывают построение базы, а не намеренные мутации запроса.
-    """
+    """Запрос до отправки по HTTP"""
 
     method: HttpMethod
     path: str
@@ -60,9 +54,33 @@ class RequestData:
 
 @dataclass(frozen=True)
 class MutationCase:
-    """Для параметра path начинается с имени; для тела () обозначает его корень."""
+    """Запрос с одной мутацией и местом, где она сделана"""
 
     request: RequestData
     kind: MutationKind
     location: MutationLocation
     path: JSONPath
+
+
+def replace_at(
+    value: JSONValue, path: JSONPath, new: JSONValue = None, *, remove: bool = False
+) -> JSONValue:
+    """Копия `value`, где по пути `path` стоит `new` или ничего нет. Копируется только путь"""
+    if not path:
+        return new
+    head, tail = path[0], path[1:]
+    if isinstance(value, dict) and isinstance(head, str):
+        copied_dict = dict(value)
+        if remove and not tail:
+            del copied_dict[head]
+        else:
+            copied_dict[head] = replace_at(value[head], tail, new, remove=remove)
+        return copied_dict
+    if isinstance(value, list) and isinstance(head, int):
+        copied_list = list(value)
+        if remove and not tail:
+            del copied_list[head]
+        else:
+            copied_list[head] = replace_at(value[head], tail, new, remove=remove)
+        return copied_list
+    raise AssertionError("Путь не соответствует JSON-значению")
