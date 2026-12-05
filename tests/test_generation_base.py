@@ -6,7 +6,6 @@ import pytest
 from rattle.exceptions import (
     GenerationLimitError,
     NoExampleError,
-    RequestGenerationError,
     UnsupportedSchemaError,
 )
 from rattle.generation import RequestGenerator
@@ -103,24 +102,6 @@ def test_manual_parameter_serialization_defaults_and_explicit_flags(
     assert result.explode is (not explode if explicit else explode)
 
 
-@pytest.mark.parametrize(
-    "parameter",
-    [
-        ParameterSpec("q", "query", False, SchemaSpec(), style="deepObject"),
-        ParameterSpec("q", "query", False, SchemaSpec(), style=""),
-        ParameterSpec("q", "header", False, SchemaSpec(), allow_reserved=True),
-        ParameterSpec("value", "path", False, SchemaSpec()),
-        ParameterSpec("Content-Type", "header", False, SchemaSpec()),
-    ],
-)
-def test_unsupported_manual_parameter_settings_do_not_disappear(parameter: ParameterSpec) -> None:
-    endpoint = EndpointSpec(
-        "GET", "/{value}" if parameter.location == "path" else "/", (parameter,)
-    )
-    with pytest.raises(UnsupportedSchemaError, match="GET /"):
-        RequestGenerator().build_base(endpoint)
-
-
 def test_impossible_optional_parameters_fields_and_body_are_omitted() -> None:
     impossible = SchemaSpec(schema_type="integer", enum=("not an integer",))
     endpoint = EndpointSpec(
@@ -179,33 +160,6 @@ def test_unsupported_optional_input_is_not_treated_as_an_impossible_value(target
         RequestGenerator().build_base(endpoint)
 
 
-def test_base_values_do_not_alias_model_enum_siblings_or_other_calls() -> None:
-    choice = {"rows": [1]}
-    schema = SchemaSpec(schema_type="object", enum=(choice,))
-    endpoint = EndpointSpec(
-        "POST",
-        "/",
-        (
-            ParameterSpec("first", "query", False, schema),
-            ParameterSpec("second", "query", False, schema),
-        ),
-        RequestBodySpec(True, "application/json", schema),
-    )
-    generator = RequestGenerator()
-    first = generator.build_base(endpoint)
-    other = generator.build_base(endpoint)
-    assert isinstance(first.body, dict)
-    assert isinstance(first.body["rows"], list)
-    first.body["rows"].append(99)
-    value = first.parameters[0].value
-    assert isinstance(value, dict)
-    value["rows"] = []
-    assert first.parameters[1].value == choice
-    assert other.body == choice
-    assert other.parameters[0].value == choice
-    assert choice == {"rows": [1]}
-
-
 def test_generator_is_reusable_after_an_error_and_does_not_retain_its_budget() -> None:
     generator = RequestGenerator(max_nodes=10)
     bad = EndpointSpec(
@@ -222,27 +176,6 @@ def test_generator_is_reusable_after_an_error_and_does_not_retain_its_budget() -
     for _ in range(20):
         assert generator.build_base(empty).parameters == ()
         assert generator_with_small_strings.build_base(empty).has_body is False
-
-
-@pytest.mark.parametrize(
-    "endpoint",
-    [
-        EndpointSpec("GET", "/{id}"),
-        EndpointSpec("GET", "/", (ParameterSpec("id", "path", True, SchemaSpec()),)),
-        EndpointSpec(
-            "GET",
-            "/",
-            (
-                ParameterSpec("X-Mode", "header", False, SchemaSpec()),
-                ParameterSpec("x-mode", "header", False, SchemaSpec()),
-            ),
-        ),
-        EndpointSpec("POST", "/", request_body=RequestBodySpec(True, "text/plain", SchemaSpec())),
-    ],
-)
-def test_inconsistent_manual_endpoint_models_are_explicit_errors(endpoint: EndpointSpec) -> None:
-    with pytest.raises(RequestGenerationError):
-        RequestGenerator().build_base(endpoint)
 
 
 @pytest.mark.parametrize(

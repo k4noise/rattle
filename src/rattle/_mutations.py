@@ -1,12 +1,10 @@
-"""Ленивый обход мест мутаций и независимое копирование каждого запроса."""
-
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from rattle._schema_values import SchemaValues
-from rattle.models import EndpointSpec, SchemaSpec
-from rattle.requests import JSONPath, JSONValue, MutationCase, MutationKind, RequestData
+from rattle.models import EndpointSpec, JSONValue, SchemaSpec
+from rattle.requests import JSONPath, MutationCase, MutationKind, RequestData, replace_at
 
 
 @dataclass(frozen=True)
@@ -20,18 +18,18 @@ class _Edit:
 def request_mutations(
     endpoint: EndpointSpec, base: RequestData, values: SchemaValues
 ) -> Iterator[MutationCase]:
-    definitions = {(p.location, p.name): p for p in endpoint.parameters}
+    definitions = {(param.location, param.name): param for param in endpoint.parameters}
     for index, parameter in enumerate(base.parameters):
         definition = definitions[parameter.location, parameter.name]
         if definition.required:
-            yield _case(base, index, _Edit("missing_required", remove=True), values)
+            yield _case(base, index, _Edit("missing_required", remove=True))
         for edit in _value_edits(definition.schema, parameter.value, values):
-            yield _case(base, index, edit, values)
+            yield _case(base, index, edit)
     if base.has_body and endpoint.request_body is not None:
         if endpoint.request_body.required:
-            yield _case(base, None, _Edit("missing_required", remove=True), values)
+            yield _case(base, None, _Edit("missing_required", remove=True))
         for edit in _value_edits(endpoint.request_body.schema, base.body, values):
-            yield _case(base, None, edit, values)
+            yield _case(base, None, edit)
 
 
 def _value_edits(
@@ -81,7 +79,7 @@ def _value_edits(
 
 
 def _enum_candidates(schema: SchemaSpec, values: SchemaValues) -> Iterator[JSONValue]:
-    """Кандидаты сохраняют тип, но могут нарушить другие пересекающиеся ограничения."""
+    """Значения того же типа, которые могут не входить в перечисление"""
     if values.allows_type(schema, None):
         yield None
     kind = schema.schema_type
@@ -98,7 +96,6 @@ def _enum_candidates(schema: SchemaSpec, values: SchemaValues) -> Iterator[JSONV
         yield []
     elif kind == "object":
         yield {}
-    # В бесконечном типе N + 1 различных значений не могут все входить в enum длины N.
     for index in range(len(schema.enum) + 1):
         values.step()
         if kind == "string":
@@ -113,57 +110,21 @@ def _enum_candidates(schema: SchemaSpec, values: SchemaValues) -> Iterator[JSONV
             yield index
 
 
-def _case(base: RequestData, index: int | None, edit: _Edit, values: SchemaValues) -> MutationCase:
-    parameters = []
-    for position, parameter in enumerate(base.parameters):
-        if position == index:
-            if edit.remove and not edit.path:
-                continue
-            value = _apply(parameter.value, edit, values)
-        else:
-            value = values.clone(parameter.value)
-        parameters.append(replace(parameter, value=value))
-    has_body, content_type = base.has_body, base.content_type
+def _case(base: RequestData, index: int | None, edit: _Edit) -> MutationCase:
+    removed = edit.remove and not edit.path
     if index is None:
-        if edit.remove and not edit.path:
-            body: JSONValue = None
-            has_body, content_type = False, None
+        if removed:
+            request = replace(base, body=None, has_body=False, content_type=None)
         else:
-            body = _apply(base.body, edit, values)
-    else:
-        body = values.clone(base.body) if has_body else None
-    request = replace(
-        base, parameters=tuple(parameters), body=body, has_body=has_body, content_type=content_type
-    )
-    if index is None:
+            body = replace_at(base.body, edit.path, edit.value, remove=edit.remove)
+            request = replace(base, body=body)
         return MutationCase(request, edit.kind, "body", edit.path)
     parameter = base.parameters[index]
-    return MutationCase(request, edit.kind, parameter.location, (parameter.name, *edit.path))
-
-
-def _apply(value: JSONValue, edit: _Edit, values: SchemaValues) -> JSONValue:
-    if not edit.path:
-        return values.clone(edit.value)
-    result = values.clone(value)
-    parent = result
-    for key in edit.path[:-1]:
-        if isinstance(key, str):
-            assert isinstance(parent, dict)
-            parent = parent[key]
-        else:
-            assert isinstance(parent, list)
-            parent = parent[key]
-    last = edit.path[-1]
-    if isinstance(last, str):
-        assert isinstance(parent, dict)
-        if edit.remove:
-            del parent[last]
-        else:
-            parent[last] = values.clone(edit.value, depth=len(edit.path))
+    parameters = list(base.parameters)
+    if removed:
+        del parameters[index]
     else:
-        assert isinstance(parent, list)
-        if edit.remove:
-            del parent[last]
-        else:
-            parent[last] = values.clone(edit.value, depth=len(edit.path))
-    return result
+        value = replace_at(parameter.value, edit.path, edit.value, remove=edit.remove)
+        parameters[index] = replace(parameter, value=value)
+    request = replace(base, parameters=tuple(parameters))
+    return MutationCase(request, edit.kind, parameter.location, (parameter.name, *edit.path))

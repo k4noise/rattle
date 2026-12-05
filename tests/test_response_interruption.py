@@ -33,7 +33,6 @@ def _api(response: bytes, probe: bytes = _READY) -> Iterator[tuple[str, list[byt
             while self.rfile.readline(8192) not in {b"\r\n", b"\n", b""}:
                 pass
             calls.append(line.split(b" HTTP/", 1)[0])
-            # Возврат из handle закрывает TCP: EOF создаёт сам стек HTTP, не MockTransport.
             self.wfile.write(probe if line.startswith(b"GET /ready ") else response)
 
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
@@ -52,9 +51,9 @@ def _api(response: bytes, probe: bytes = _READY) -> Iterator[tuple[str, list[byt
     "wire",
     [
         _FIXED_EOF,
-        _CHUNKED + b"A\r\nabc",  # не дочитан chunk размером 10 байт
-        _CHUNKED + b"3\r\nabc\r\n",  # нет завершающего нулевого chunk
-        _CHUNKED + b"3\r\nabc\r\n0\r\nX-Trailer: partial",  # оборваны trailers
+        _CHUNKED + b"A\r\nabc",
+        _CHUNKED + b"3\r\nabc\r\n",
+        _CHUNKED + b"3\r\nabc\r\n0\r\nX-Trailer: partial",
     ],
 )
 def test_real_http_body_eof_with_live_probe_is_a_crash(wire: bytes) -> None:
@@ -74,7 +73,7 @@ def test_real_http_body_eof_with_live_probe_is_a_crash(wire: bytes) -> None:
     "wire",
     [
         b"NOT HTTP\r\n\r\n",
-        _CHUNKED + b"XYZ\r\n",  # невалидный размер chunk, а не EOF во время ожидания данных
+        _CHUNKED + b"XYZ\r\n",
         _CHUNKED + b"3\r\nabc\r\nXYZ\r\n",
     ],
 )

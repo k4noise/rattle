@@ -350,7 +350,7 @@ def test_generation_failure_is_explicit_and_does_not_kill_the_worker() -> None:
         bad = manager.submit(
             data(
                 spec=SPEC.replace(
-                    "type: integer, minimum: 1", "type: string, pattern: x, minimum: 1"
+                    "type: integer, minimum: 1, maximum: 3", "type: string, pattern: x, minimum: 1"
                 )
             )
         )
@@ -495,12 +495,19 @@ def test_concurrent_submit_reserves_capacity_while_parsing(monkeypatch: pytest.M
             manager.wait(future.result(timeout=4).id)
 
 
+def test_failed_parse_releases_the_reserved_slot() -> None:
+    with managed(lambda request: httpx.Response(200), max_jobs=1) as (manager, _):
+        with pytest.raises(InvalidOpenAPISpecError):
+            manager.submit(data(spec="openapi: 3.0.3"))
+        assert manager.wait(manager.submit(data(max_cases=1)).id).status == "completed"
+
+
 def test_reservation_becomes_a_stored_job_atomically(monkeypatch: pytest.MonkeyPatch) -> None:
     with managed(lambda request: httpx.Response(200), max_jobs=1) as (manager, _):
         notify = manager._condition.notify_all
 
         def assert_capacity() -> None:
-            assert len(manager._jobs) + manager._reservations <= manager._max_jobs
+            assert len(manager._jobs) + manager._reserved <= manager._max_jobs
             notify()
 
         monkeypatch.setattr(manager._condition, "notify_all", assert_capacity)

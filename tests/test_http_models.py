@@ -10,7 +10,8 @@ from rattle.exceptions import (
     UnsendableRequestError,
 )
 from rattle.http_models import HTTPResponseData, SendError, SendResult, SerializedRequest
-from rattle.requests import JSONValue, MutationCase, RequestData
+from rattle.models import JSONValue
+from rattle.requests import MutationCase, RequestData
 
 
 def test_wire_snapshots_distinguish_absent_body_and_json_null() -> None:

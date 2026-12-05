@@ -51,33 +51,29 @@ def test_allow_reserved_is_preserved_for_query_parameters(parser: OpenAPIParser)
     assert parameter.allow_reserved is True
 
 
-@pytest.mark.parametrize("location", ["path", "header", "cookie"])
-def test_allow_reserved_is_not_silently_ignored_outside_query(
-    parser: OpenAPIParser, location: ParamLocation
-) -> None:
-    with pytest.raises(InvalidOpenAPISpecError, match="allowReserved"):
-        _parse_parameter(parser, location, {"allowReserved": True})
-
-
 @pytest.mark.parametrize(
-    ("location", "style"),
+    ("location", "settings", "message"),
     [
-        ("query", "deepObject"),
-        ("query", "spaceDelimited"),
-        ("query", "pipeDelimited"),
-        ("path", "matrix"),
-        ("path", "label"),
-        ("header", "form"),
-        ("cookie", "simple"),
-        ("query", "unknown"),
-        ("query", ""),
+        *(
+            (location, {"allowReserved": True}, "allowReserved")
+            for location in ("path", "header", "cookie")
+        ),
+        ("query", {"style": "deepObject"}, "style"),
+        ("query", {"style": "spaceDelimited"}, "style"),
+        ("query", {"style": "pipeDelimited"}, "style"),
+        ("path", {"style": "matrix"}, "style"),
+        ("path", {"style": "label"}, "style"),
+        ("header", {"style": "form"}, "style"),
+        ("cookie", {"style": "simple"}, "style"),
+        ("query", {"style": "unknown"}, "style"),
+        ("query", {"style": ""}, "style"),
     ],
 )
-def test_unsupported_styles_are_explicit_errors(
-    parser: OpenAPIParser, location: ParamLocation, style: str
+def test_unsupported_serialization_settings_are_explicit_errors(
+    parser: OpenAPIParser, location: ParamLocation, settings: dict[str, object], message: str
 ) -> None:
-    with pytest.raises(InvalidOpenAPISpecError, match="style"):
-        _parse_parameter(parser, location, {"style": style})
+    with pytest.raises(InvalidOpenAPISpecError, match=message):
+        _parse_parameter(parser, location, settings)
 
 
 @pytest.mark.parametrize(

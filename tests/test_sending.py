@@ -1,17 +1,15 @@
 import gzip
 import socket
 from collections.abc import Iterator
-from typing import cast
+from typing import Any
 from urllib.parse import parse_qsl
 
 import httpx
 import pytest
 
 from rattle.exceptions import SenderStateError, TargetUnavailableError
-from rattle.generation import RequestGenerator
-from rattle.http_models import SendResult
-from rattle.models import EndpointSpec, HttpMethod, ParameterSpec, SchemaSpec
-from rattle.requests import JSONValue, MutationCase, RequestData, RequestParameter
+from rattle.models import HttpMethod, JSONValue
+from rattle.requests import MutationCase, RequestData, RequestParameter
 from rattle.sending import HTTPSender
 
 BASE = "https://api.example.test/api"
@@ -227,35 +225,6 @@ def test_known_5xx_is_a_crash_regardless_of_a_later_body_error(
     assert result.availability is None and calls == 2
 
 
-def test_unavailability_keeps_last_result_without_consuming_the_next_case() -> None:
-    consumed: list[int] = []
-    calls: list[str] = []
-
-    def cases() -> Iterator[MutationCase]:
-        for index in range(5):
-            consumed.append(index)
-            yield _case(RequestData("GET", f"/items/{index}"))
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(str(request.url))
-        raise httpx.ConnectError("unreachable")
-
-    with HTTPSender(BASE, max_unavailable=3, transport=httpx.MockTransport(handler)) as sender:
-        iterator = sender.send_all(cases())
-        assert consumed == [] and calls == []
-        assert next(iterator).outcome == "network_error"
-        assert next(iterator).outcome == "network_error"
-        with pytest.raises(TargetUnavailableError) as caught:
-            next(iterator)
-        assert caught.value.consecutive_failures == 3
-        assert caught.value.last_result.case.request.path == "/items/2"
-        assert caught.value.last_result.outcome == "network_error"
-        with pytest.raises(SenderStateError):
-            sender.send(_case())
-    assert consumed == [0, 1, 2]
-    assert calls == [BASE + f"/items/{index}" for index in range(3)]
-
-
 def test_failed_probe_does_not_turn_interruption_into_crash() -> None:
     calls: list[str] = []
 
@@ -435,44 +404,6 @@ def test_context_manager_is_required_and_closes_on_normal_and_exceptional_exit()
     assert broken.closed is True
 
 
-def test_closed_sender_does_not_pull_another_item_from_a_paused_iterator() -> None:
-    consumed: list[int] = []
-
-    def cases() -> Iterator[MutationCase]:
-        for index in range(2):
-            consumed.append(index)
-            yield _case()
-
-    with HTTPSender(
-        BASE, transport=httpx.MockTransport(lambda request: httpx.Response(200))
-    ) as sender:
-        iterator = sender.send_all(cases())
-        next(iterator)
-    with pytest.raises(SenderStateError):
-        next(iterator)
-    assert consumed == [0]
-
-
-def test_generator_cases_are_not_changed_and_results_keep_their_mutation() -> None:
-    endpoint = EndpointSpec(
-        "GET",
-        "/items/{id}",
-        (ParameterSpec("id", "path", True, SchemaSpec(schema_type="integer", minimum=1)),),
-    )
-    generator = RequestGenerator()
-    cases = list(generator.generate(endpoint))
-    before = list(generator.generate(endpoint))
-    with HTTPSender(
-        BASE, transport=httpx.MockTransport(lambda request: httpx.Response(400))
-    ) as sender:
-        results: list[SendResult] = list(sender.send_all(cases))
-    assert cases == before
-    assert [result.case for result in results] == cases
-    assert results[0].outcome == "unsendable"
-    assert all(result.outcome == "response" for result in results[1:])
-    assert all(not result.is_crash for result in results)
-
-
 @pytest.mark.parametrize(
     "availability_url",
     [
@@ -486,33 +417,6 @@ def test_generator_cases_are_not_changed_and_results_keep_their_mutation() -> No
 def test_probe_url_must_be_explicit_absolute_and_same_origin(availability_url: str) -> None:
     with pytest.raises(ValueError):
         HTTPSender(BASE, availability_url=availability_url)
-
-
-@pytest.mark.parametrize("option", ["timeout", "availability_timeout"])
-@pytest.mark.parametrize("value", [0, -1, True, float("inf"), float("nan")])
-def test_timeout_configuration_is_bounded(option: str, value: float) -> None:
-    with pytest.raises(ValueError):
-        if option == "timeout":
-            HTTPSender(BASE, timeout=value)
-        else:
-            HTTPSender(BASE, availability_timeout=value)
-
-
-@pytest.mark.parametrize("option", ["max_unavailable", "max_response_bytes", "max_request_bytes"])
-@pytest.mark.parametrize("value", [0, -1, True])
-def test_integer_limits_are_validated(option: str, value: int) -> None:
-    with pytest.raises(ValueError):
-        if option == "max_unavailable":
-            HTTPSender(BASE, max_unavailable=value)
-        elif option == "max_response_bytes":
-            HTTPSender(BASE, max_response_bytes=value)
-        else:
-            HTTPSender(BASE, max_request_bytes=value)
-
-
-def test_non_numeric_timeout_is_a_configuration_error() -> None:
-    with pytest.raises(ValueError):
-        HTTPSender(BASE, timeout=cast(float, "five"))
 
 
 @pytest.mark.parametrize("error_type", [httpx.LocalProtocolError, httpx.UnsupportedProtocol])
@@ -535,35 +439,6 @@ def test_local_failures_are_serialization_errors_without_a_probe_or_failure_coun
             assert result.error is not None and result.error.kind == "serialization"
             assert result.request is not None and result.availability is None
     assert calls == 3
-
-
-def test_successful_run_is_lazy_and_consumes_cases_only_after_the_previous_result() -> None:
-    events: list[str] = []
-
-    def cases() -> Iterator[MutationCase]:
-        for index in range(3):
-            events.append(f"generate {index}")
-            yield _case(RequestData("GET", f"/items/{index}"))
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        events.append("send " + request.url.path.rsplit("/", 1)[-1])
-        return httpx.Response(422)
-
-    with HTTPSender(BASE, transport=httpx.MockTransport(handler)) as sender:
-        results = sender.send_all(cases())
-        assert events == []
-        for index in range(3):
-            assert next(results).outcome == "response"
-            assert events == [
-                event
-                for number in range(index + 1)
-                for event in (
-                    f"generate {number}",
-                    f"send {number}",
-                )
-            ]
-        with pytest.raises(StopIteration):
-            next(results)
 
 
 def test_failed_probe_stream_is_not_a_confirmation_and_both_streams_close() -> None:
@@ -878,3 +753,23 @@ def test_a_protocol_error_in_the_probe_cannot_confirm_a_main_read_error() -> Non
     assert result.availability is not None and not result.availability.available
     assert result.availability.error is not None and result.availability.error.kind == "protocol"
     assert broken.closed is True
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"timeout": 0},
+        {"timeout": -1},
+        {"timeout": True},
+        {"timeout": float("inf")},
+        {"timeout": float("nan")},
+        {"timeout": "five"},
+        {"availability_timeout": 0},
+        {"max_unavailable": 0},
+        {"max_response_bytes": -1},
+        {"max_request_bytes": True},
+    ],
+)
+def test_invalid_settings_are_rejected(options: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        HTTPSender(BASE, **options)

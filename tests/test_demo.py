@@ -25,7 +25,8 @@ def demo_spec() -> str:
         response = client.get("/openapi.json")
         assert response.status_code == 200
         assert response.json() == app.openapi()
-        return response.text
+        text: str = response.text
+        return text
 
 
 @pytest.mark.parametrize("quantity", [1, 2])
@@ -126,7 +127,7 @@ def test_generated_openapi_is_supported_without_const_or_schema_rewriting(demo_s
     ]
     endpoint = spec.endpoints[0]
     item_id = next(parameter for parameter in endpoint.parameters if parameter.name == "item_id")
-    assert item_id.schema.enum == ("demo",)  # Literal["demo"] вместо Enum сломал бы разбор.
+    assert item_id.schema.enum == ("demo",)
     assert endpoint.request_body is not None and endpoint.request_body.required
     body = endpoint.request_body.schema
     assert body.schema_type == "object" and body.required_fields == frozenset({"quantity"})
@@ -158,7 +159,7 @@ def test_generated_spec_produces_a_valid_base_and_two_detectable_zero_mutations(
         ordinary = []
         for case in RequestGenerator().generate(endpoint):
             if case.kind == "missing_required" and case.location == "path":
-                continue  # unsendable, не подменяем отсутствие path-параметра другой целью.
+                continue
             request = serializer.serialize(case.request)
             response = client.request(
                 request.method, request.url, headers=list(request.headers), content=request.content

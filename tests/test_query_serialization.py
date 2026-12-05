@@ -5,7 +5,8 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 
 from rattle.exceptions import UnsendableRequestError
-from rattle.requests import JSONValue, RequestData, RequestParameter
+from rattle.models import JSONValue
+from rattle.requests import RequestData, RequestParameter
 from rattle.serialization import RequestSerializer
 
 BASE = "https://api.example.test"
@@ -19,32 +20,30 @@ def _query(parameter: RequestParameter) -> str:
 @pytest.mark.parametrize("value", ["a&admin=true", "a+b", "a;b=c", "a#fragment"])
 @pytest.mark.parametrize("explode", [False, True])
 def test_allow_reserved_rejects_ambiguous_query_components(value: str, explode: bool) -> None:
-    # Даже внутри массива/объекта эти символы не должны добавлять пару или менять значение.
     values: tuple[JSONValue, ...] = (value, [value, "safe"], {"key": value})
     for data in values:
         with pytest.raises(UnsendableRequestError, match="allowReserved"):
             _query(RequestParameter("q", "query", data, "form", explode, True))
 
 
-@pytest.mark.parametrize("key", ["a&admin", "a+b", "a;b", "a#b", "a,b"])
-def test_non_exploded_object_keys_cannot_inject_separators(key: str) -> None:
-    with pytest.raises(UnsendableRequestError, match="allowReserved"):
-        _query(RequestParameter("q", "query", {key: "safe"}, "form", False, True))
-
-
-@pytest.mark.parametrize("value", [["one,two", "three"], {"key": "one,two"}])
-def test_allow_reserved_rejects_data_commas_in_csv_collections(value: JSONValue) -> None:
+@pytest.mark.parametrize(
+    "value",
+    [
+        *({key: "safe"} for key in ("a&admin", "a+b", "a;b", "a#b", "a,b")),
+        ["one,two", "three"],
+        {"key": "one,two"},
+    ],
+)
+def test_allow_reserved_rejects_data_that_would_look_like_separators(value: JSONValue) -> None:
     with pytest.raises(UnsendableRequestError, match="allowReserved"):
         _query(RequestParameter("q", "query", value, "form", False, True))
 
 
 @pytest.mark.parametrize("value", ["a&admin=true", "a+b", "a;b=c", "a#fragment"])
 def test_without_allow_reserved_scalar_round_trips_through_query_parsers(value: str) -> None:
-    # explode не влияет на представление одиночного значения.
     raw = _query(RequestParameter("q&+;#", "query", value, "form", True))
     expected = [("q&+;#", value)]
     assert parse_qsl(raw, keep_blank_values=True, strict_parsing=True) == expected
-    # Старые/настраиваемые form-парсеры могут считать ; альтернативой &.
     assert parse_qsl(raw.replace(";", "&"), keep_blank_values=True) == expected
 
 

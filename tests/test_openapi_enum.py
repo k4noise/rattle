@@ -49,7 +49,9 @@ def test_yaml_aliases_do_not_share_enum_values_between_schemas(parser: OpenAPIPa
     assert first is not second
     assert first["nested"] is not second["nested"]
 
-    first["nested"][0] = "changed"
+    nested = first["nested"]
+    assert isinstance(nested, list)
+    nested[0] = "changed"
     assert second["nested"] == ["original"]
 
 
@@ -57,7 +59,9 @@ def test_repeated_acyclic_aliases_in_one_enum_are_independent(parser: OpenAPIPar
     schema = _parse_body(parser, _yaml_with_schema("enum: [&value {nested: []}, *value]\n"))
     first, second = schema.enum
     assert isinstance(first, dict) and isinstance(second, dict)
-    first["nested"].append(1)
+    nested = first["nested"]
+    assert isinstance(nested, list)
+    nested.append(1)
     assert second["nested"] == []
 
 

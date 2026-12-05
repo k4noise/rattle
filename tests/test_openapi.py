@@ -72,14 +72,11 @@ def test_parse_json_spec_with_params_and_body(parser: OpenAPIParser) -> None:
 
     spec = parser.parse(raw)
 
-    assert spec.version == "3.0.3"
-    assert spec.title == "Users API"
     assert len(spec.endpoints) == 2
 
     get_user = spec.endpoints[0]
     assert get_user.method == "GET"
     assert get_user.path == "/users/{user_id}"
-    assert get_user.operation_id == "get_user"
     assert len(get_user.parameters) == 3
     assert get_user.parameters[0].name == "user_id"
     assert get_user.parameters[0].location == "path"
@@ -268,6 +265,32 @@ components:
                 "paths": {"/x": {"get": {"parameters": [{"name": "a", "in": "body"}]}}},
             }
         ),
+        json.dumps({"openapi": "3.0.3", "paths": {"/x/{id}": {"get": {}}}}),
+        json.dumps(
+            {
+                "openapi": "3.0.3",
+                "paths": {
+                    "/x": {
+                        "get": {
+                            "parameters": [
+                                {"name": "X-Mode", "in": "header"},
+                                {"name": "x-mode", "in": "header"},
+                            ]
+                        }
+                    }
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "openapi": "3.0.3",
+                "paths": {
+                    "/x/{id}": {
+                        "get": {"parameters": [{"name": "id", "in": "path", "required": False}]}
+                    }
+                },
+            }
+        ),
         json.dumps(
             {
                 "openapi": "3.0.3",
@@ -440,8 +463,6 @@ def test_parser_can_be_reused_for_different_documents(parser: OpenAPIParser) -> 
         specs.append(parser.parse(raw))
 
     first, second = specs
-    assert first.title == "First API"
-    assert second.title == "Second API"
     assert [(endpoint.method, endpoint.path) for endpoint in first.endpoints] == [
         ("POST", "/first")
     ]
@@ -470,5 +491,4 @@ def test_parser_can_be_reused_after_invalid_document(parser: OpenAPIParser) -> N
     )
     spec = parser.parse(raw)
 
-    assert spec.title == "Recovery API"
     assert [(endpoint.method, endpoint.path) for endpoint in spec.endpoints] == [("GET", "/ping")]

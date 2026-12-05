@@ -4,7 +4,6 @@ import pytest
 
 from rattle.exceptions import (
     InvalidCrashError,
-    MinimizationLimitError,
     RattleError,
     RequestMinimizationError,
 )
@@ -114,8 +113,6 @@ def test_result_properties_distinguish_recheck_reduction_and_unconfirmed_origina
         result.best = None  # type: ignore[misc]
 
 
-@pytest.mark.parametrize("error_type", [InvalidCrashError, MinimizationLimitError])
-def test_minimization_errors_have_a_common_base(error_type: type[RequestMinimizationError]) -> None:
-    assert issubclass(error_type, RattleError)
-    with pytest.raises(RequestMinimizationError):
-        raise error_type("reason")
+def test_minimization_errors_have_a_common_base() -> None:
+    assert issubclass(InvalidCrashError, RequestMinimizationError)
+    assert issubclass(RequestMinimizationError, RattleError)

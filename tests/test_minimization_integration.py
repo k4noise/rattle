@@ -170,7 +170,7 @@ def test_repeated_unavailability_stops_at_sender_threshold_and_retains_the_last_
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        if len(calls) <= 2:  # исходное наблюдение и его перепроверка
+        if len(calls) <= 2:
             return httpx.Response(500)
         raise httpx.ConnectError("offline", request=request)
 

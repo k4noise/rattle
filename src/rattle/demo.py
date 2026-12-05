@@ -1,10 +1,5 @@
-"""Намеренно ошибочная локальная цель, не часть REST API Rattle.
-
-Запускать отдельно: uvicorn rattle.demo:app --host 127.0.0.1 --port 8001.
-OpenAPI генерируется FastAPI из типов и доступен на /openapi.json.
-Валидатор счётчиков намеренно делит на значение до проверки границ: целый ноль
-даёт стабильный 500. Состояния, файлов и внешних сетевых вызовов у цели нет.
-"""
+"""Учебный сервер с намеренной ошибкой для проверки Rattle.
+Запуск: `uvicorn rattle.demo:app --host 127.0.0.1 --port 8001`"""
 
 from enum import StrEnum
 from typing import Annotated
@@ -15,8 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class _Item(StrEnum):
-    # Enum даже с одним элементом даёт enum, а Literal["demo"] дал бы const,
-    # который парсер пока не поддерживает.
     demo = "demo"
 
 
@@ -34,8 +27,6 @@ class _Quote(BaseModel):
     @field_validator("quantity", "pack_size", mode="before")
     @classmethod
     def broken_count_check(cls, value: object) -> object:
-        # Намеренный дефект: арифметика до валидации, а не после неё.
-        # False и 0.0 не должны подменить целый 0.
         if type(value) is int:
             _ = 100 // value
         return value
@@ -53,7 +44,6 @@ async def intentional_failure(request: Request, error: ZeroDivisionError) -> JSO
 
 @app.get("/health", include_in_schema=False)
 def health() -> dict[str, str]:
-    """Явно разрешённый безопасный GET, не повтор мутирующего запроса."""
     return {"status": "ok"}
 
 

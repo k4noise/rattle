@@ -45,7 +45,7 @@ def test_job_input_validation_preserves_raw_spec_and_has_bounded_defaults() -> N
         base_url="http://127.0.0.1:8000/api",
         availability_url="http://127.0.0.1:8000/ready",
     )
-    assert data.spec == spec  # Дубликаты остаются видны парсеру.
+    assert data.spec == spec
     assert data.options.max_cases == 100 and data.options.max_crashes == 10
     assert data.options.max_request_bytes == 65_536
     assert data.options.max_response_bytes == 4096
@@ -149,7 +149,7 @@ def test_readme_payload_and_swagger_example_are_the_same_valid_job() -> None:
     assert JobCreate.model_json_schema()["examples"][0] == example
     job = JobCreate.model_validate(example)
     assert len(OpenAPIParser().parse(job.spec).endpoints) == 1
-    assert job.availability_url is None  # Без догадок об адресе health/probe.
+    assert job.availability_url is None
 
 
 def test_group_views_have_explicit_occurrence_semantics_and_json_roundtrip() -> None:

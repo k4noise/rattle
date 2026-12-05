@@ -19,7 +19,6 @@ from rattle.requests import MutationCase, RequestData
 def result(
     url: str = "http://api.test/items", *, status: int = 500, method: HttpMethod = "GET"
 ) -> SendResult:
-    # Шаблон и метод данных намеренно отличаются: ключ должен описывать HTTP-снимок.
     case = MutationCase(RequestData("POST", "/template/{id}"), "wrong_type", "query", ("q",))
     return SendResult(case, "crash", SerializedRequest(method, url), HTTPResponseData(status))
 

@@ -1,5 +1,3 @@
-"""Ключ похожих результатов: HTTP-цель и точная сигнатура, не причина ошибки API."""
-
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -17,12 +15,8 @@ class CrashKey:
 
 
 def crash_key(result: SendResult) -> CrashKey | None:
-    """Берёт цель из HTTP-снимка, не из шаблона пути или данных мутации.
-
-    Query, заголовки, тело и метаданные мутации не участвуют. Encoded path не
-    декодируется и не нормализуется; виды падений определяет общий crash_signature.
-    Неподтверждённый crash или не-HTTP-снимок не получает ключа.
-    """
+    """Ключ группы: метод, адрес без query и сигнатура падения.
+    Если падение не подтверждено, ключа нет"""
     signature = crash_signature(result)
     if signature is None:
         return None

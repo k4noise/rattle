@@ -142,7 +142,7 @@ def test_valid_unicode_and_literal_escape_text_are_preserved(parser: OpenAPIPars
         {"openapi": "3.0.3", "info": {"title": r"\ud800"}, "paths": {"/товары/🚀": {"get": {}}}}
     )
     spec = parser.parse(raw)
-    assert spec.endpoints[0].path == "/товары/🚀" and spec.title == r"\ud800"
+    assert spec.endpoints[0].path == "/товары/🚀"
 
 
 def test_unicode_validation_visits_yaml_aliases_without_expanding_cycles(

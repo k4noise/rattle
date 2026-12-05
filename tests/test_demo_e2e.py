@@ -75,7 +75,7 @@ def live_server(application: str) -> Iterator[str]:
     parent, child = context.Pipe(duplex=False)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))  # Порт резервируется до старта, без find-free-port race.
+        listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         process = context.Process(target=_serve, args=(application, listener, child))
         process.start()
@@ -95,11 +95,11 @@ def live_server(application: str) -> Iterator[str]:
         finally:
             parent.close()
             if process.is_alive():
-                process.terminate()  # SIGTERM обрабатывается Uvicorn: shutdown lifespan и клиентов.
+                process.terminate()
             process.join(5)
             forced = process.is_alive()
             if forced:
-                process.kill()  # Только аварийный fallback, не обычное завершение.
+                process.kill()
                 process.join(3)
             alive = process.is_alive()
             exitcode = process.exitcode
@@ -156,7 +156,6 @@ def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() 
         data = JobCreate.model_validate_json(created.stdout)
         schema = client.get(target + "/openapi.json")
         assert schema.status_code == 200
-        # Точный ответ FastAPI, не статическая или исправленная копия.
         assert data.spec == schema.text
         assert data.base_url == target and data.availability_url == target + "/health"
         submitted = client.post("/jobs", json=data.model_dump(mode="json"))
@@ -223,8 +222,6 @@ def test_an_ordinary_422_is_not_recorded_as_a_crash_over_real_http() -> None:
         ) as client,
     ):
         body = build_demo_job(target, client).model_dump(mode="json")
-        # Та же живая схема, но только первые варианты: отсутствующий path-параметр
-        # не отправляется, неверный тип item_id получает обычный 422 от FastAPI.
         body["options"]["max_cases"] = 2
         submitted = client.post("/jobs", json=body)
         assert submitted.status_code == 202

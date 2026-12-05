@@ -50,7 +50,9 @@ def test_inherited_parameter_trees_are_owned_by_each_operation(
 
     first_value, second_value = first.schema.enum[0], second.schema.enum[0]
     assert isinstance(first_value, dict) and isinstance(second_value, dict)
-    first_value["nested"].append("changed")
+    nested = first_value["nested"]
+    assert isinstance(nested, list)
+    nested.append("changed")
     assert second_value["nested"] == []
 
     first_child = first.schema.properties["child"].enum[0]
@@ -75,7 +77,9 @@ def test_override_does_not_change_other_operations_inherited_values(parser: Open
     assert own.schema.enum == ("own",)
     first_value, second_value = first.schema.enum[0], second.schema.enum[0]
     assert isinstance(first_value, dict) and isinstance(second_value, dict)
-    first_value["nested"].append("changed")
+    nested = first_value["nested"]
+    assert isinstance(nested, list)
+    nested.append("changed")
     assert second_value["nested"] == []
     assert own.schema.enum == ("own",)
 

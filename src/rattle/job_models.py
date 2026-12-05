@@ -1,5 +1,3 @@
-"""Валидируемый вход заданий и JSON-представления без изменяемых данных генератора."""
-
 from base64 import b64encode
 from datetime import datetime
 from typing import Annotated, Literal
@@ -23,6 +21,31 @@ from rattle.sending import HTTPSender
 
 MAX_SPEC_BYTES = 1_048_576
 MAX_BODY_BYTES = 2_097_152
+MAX_MESSAGE_LENGTH = 4096
+MAX_WARNING_LENGTH = 1024
+MAX_WARNINGS = 100
+MAX_VALIDATION_ERRORS = 50
+
+JobStatus = Literal["queued", "running", "cancelling", "completed", "failed", "cancelled"]
+JobErrorCode = Literal["generation", "minimization", "target_unavailable", "internal"]
+JobStop = Literal[
+    "completed",
+    "case_limit",
+    "crash_limit",
+    "cancelled",
+    "shutdown",
+    "generation_error",
+    "target_unavailable",
+    "internal_error",
+]
+
+
+def truncate(text: str, limit: int = MAX_MESSAGE_LENGTH) -> tuple[str, bool]:
+    return text[:limit], len(text) > limit
+
+
+def _base64(content: bytes) -> str:
+    return b64encode(content).decode("ascii")
 
 
 class APIModel(BaseModel):
@@ -31,16 +54,25 @@ class APIModel(BaseModel):
 
 class JobOptions(APIModel):
     max_cases: Annotated[
-        int, Field(ge=1, le=1000, description="Общий бюджет исходных вариантов на всё задание")
+        int, Field(ge=1, le=1000, description="Сколько вариантов запроса проверить за всё задание")
     ] = 100
     max_crashes: Annotated[
-        int, Field(ge=1, le=20, description="Лимит групп падений, не общего числа повторений")
+        int,
+        Field(
+            ge=1,
+            le=20,
+            description="Сколько групп падений найти до остановки, повторы не считаются",
+        ),
     ] = 10
     minimize: bool = True
     max_minimization_checks: Annotated[
         int,
         Field(
-            ge=1, le=100, description="Бюджет send на группу, включая перепроверку первого падения"
+            ge=1,
+            le=100,
+            description=(
+                "Сколько запросов отправить при сокращении одной группы, включая повтор исходного"
+            ),
         ),
     ] = 25
     timeout: Annotated[
@@ -49,8 +81,8 @@ class JobOptions(APIModel):
             gt=0,
             le=30,
             description=(
-                "Секунды на отдельную сетевую операцию HTTPX, не общий deadline проверки "
-                "или отмены; медленный непрерывный ответ может задержать DELETE и shutdown"
+                "Таймаут в секундах на одну сетевую операцию, а не на всю проверку. "
+                "Медленный ответ может задержать отмену задания и остановку сервиса"
             ),
         ),
     ] = 5.0
@@ -59,7 +91,7 @@ class JobOptions(APIModel):
         Field(
             gt=0,
             le=10,
-            description="Секунды на отдельную сетевую операцию probe, не на весь безопасный GET",
+            description="Таймаут в секундах на одну сетевую операцию при проверке доступности",
         ),
     ] = 2.0
     max_unavailable: Annotated[int, Field(ge=1, le=10)] = 3
@@ -75,7 +107,7 @@ class JobTarget(APIModel):
             Field(
                 min_length=1,
                 max_length=2048,
-                description="Известный безопасный GET того же origin; не угадывается",
+                description="Адрес для проверки доступности: безопасный GET на том же сервере",
             ),
         ]
         | None
@@ -117,7 +149,9 @@ class JobCreate(JobTarget):
         Field(
             min_length=1,
             max_length=MAX_SPEC_BYTES,
-            description="OpenAPI JSON/YAML строкой, до 1 МиБ UTF-8; URL документа не загружается",
+            description=(
+                "Текст OpenAPI-схемы в JSON или YAML, до 1 МиБ. Ссылка на схему не загружается"
+            ),
         ),
     ]
 
@@ -140,11 +174,8 @@ class ErrorView(APIModel):
 
     @classmethod
     def from_error(cls, error: SendError) -> "ErrorView":
-        return cls(
-            kind=error.kind,
-            message=error.message[:4096],
-            message_truncated=len(error.message) > 4096,
-        )
+        message, truncated = truncate(error.message)
+        return cls(kind=error.kind, message=message, message_truncated=truncated)
 
 
 class AvailabilityView(APIModel):
@@ -175,9 +206,7 @@ class RequestView(APIModel):
             method=data.method,
             url=data.url,
             headers=data.headers,
-            content_base64=None
-            if data.content is None
-            else b64encode(data.content).decode("ascii"),
+            content_base64=None if data.content is None else _base64(data.content),
         )
 
 
@@ -194,7 +223,7 @@ class ResponseView(APIModel):
         return cls(
             status_code=data.status_code,
             headers=data.headers,
-            content_base64=b64encode(data.content).decode("ascii"),
+            content_base64=_base64(data.content),
             complete=data.complete,
             truncated=data.truncated,
             peer_eof=data.peer_eof,
@@ -223,13 +252,15 @@ class SendResultView(APIModel):
             ),
             outcome=result.outcome,
             request=None if result.request is None else RequestView.from_request(result.request),
-            response=None
-            if result.response is None
-            else ResponseView.from_response(result.response),
+            response=(
+                None if result.response is None else ResponseView.from_response(result.response)
+            ),
             error=None if result.error is None else ErrorView.from_error(result.error),
-            availability=None
-            if result.availability is None
-            else AvailabilityView.from_result(result.availability),
+            availability=(
+                None
+                if result.availability is None
+                else AvailabilityView.from_result(result.availability)
+            ),
         )
 
 
@@ -244,13 +275,16 @@ class JobProgress(APIModel):
     current_endpoint: EndpointView | None = None
     cases_checked: int = 0
     checks: int = Field(
-        default=0, description="Начатые вызовы send, включая минимизацию и ошибки данных, без probe"
+        default=0,
+        description=(
+            "Сколько запросов отправлено, включая сокращение. Проверки доступности не считаются"
+        ),
     )
     minimization_checks: int = Field(
-        default=0, description="Часть checks, относящаяся к минимизации"
+        default=0, description="Сколько из `checks` пришлось на сокращение"
     )
-    crashes: int = Field(default=0, description="Все исходные падения, включая повторы")
-    crash_groups: int = Field(default=0, description="Число групп по HTTP-цели и сигнатуре")
+    crashes: int = Field(default=0, description="Все найденные падения, включая повторы")
+    crash_groups: int = Field(default=0, description="Число групп падений")
     responses: int = 0
     unsendable: int = 0
     serialization_errors: int = 0
@@ -258,22 +292,9 @@ class JobProgress(APIModel):
 
 
 class JobError(APIModel):
-    code: Literal["generation", "minimization", "target_unavailable", "internal"]
+    code: JobErrorCode
     message: str
     message_truncated: bool = False
-
-
-JobStatus = Literal["queued", "running", "cancelling", "completed", "failed", "cancelled"]
-JobStop = Literal[
-    "completed",
-    "case_limit",
-    "crash_limit",
-    "cancelled",
-    "shutdown",
-    "generation_error",
-    "target_unavailable",
-    "internal_error",
-]
 
 
 class JobView(APIModel):
@@ -303,7 +324,9 @@ class CrashView(APIModel):
     occurrences: int = Field(
         default=1,
         ge=1,
-        description="Число исходных падений группы, включая первое; без проверок минимизатора",
+        description=(
+            "Сколько раз встретилось падение группы, включая первое, без запросов при сокращении"
+        ),
     )
     original: SendResultView
     minimization: MinimizationView
@@ -311,5 +334,5 @@ class CrashView(APIModel):
 
 class CrashList(APIModel):
     job_id: str
-    total: int = Field(description="Число групп, не сумма occurrences")
+    total: int = Field(description="Число групп, а не сумма `occurrences`")
     crashes: tuple[CrashView, ...]

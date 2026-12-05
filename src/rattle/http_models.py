@@ -1,5 +1,3 @@
-"""Неизменяемые HTTP-снимки и результаты выполнения мутаций."""
-
 from dataclasses import dataclass
 from typing import Literal
 
@@ -22,7 +20,7 @@ Headers = tuple[tuple[str, str], ...]
 
 @dataclass(frozen=True)
 class SerializedRequest:
-    """Готовый запрос; content=None означает отсутствие тела, b'null' — JSON null."""
+    """Запрос, готовый к отправке"""
 
     method: HttpMethod
     url: str
@@ -32,11 +30,7 @@ class SerializedRequest:
 
 @dataclass(frozen=True)
 class HTTPResponseData:
-    """Сырые байты без распаковки Content-Encoding.
-
-    peer_eof — транспорт наблюдал EOF на соединении именно этого ответа.
-    Сам по себе EOF не ошибка: у close-delimited тела это нормальное завершение.
-    """
+    """Ответ сервера. Тело хранится как пришло, без распаковки"""
 
     status_code: int
     headers: Headers = ()
@@ -48,13 +42,15 @@ class HTTPResponseData:
 
 @dataclass(frozen=True)
 class SendError:
+    """Ошибка отправки: вид и текст."""
+
     kind: ErrorKind
     message: str
 
 
 @dataclass(frozen=True)
 class AvailabilityResult:
-    """available=True только при полном HTTP-ответе явно указанного probe URL."""
+    """Результат проверки доступности цели"""
 
     url: str
     available: bool
@@ -64,11 +60,7 @@ class AvailabilityResult:
 
 @dataclass(frozen=True)
 class SendResult:
-    """case сохраняется по ссылке; HTTP-запрос и ответ — независимые байтовые снимки.
-
-    request описывает попытку отправки, а не доказывает доставку серверу.
-    При ошибке сериализации request=None; при обрыве response может быть частичным.
-    """
+    """Результат отправки одной мутации"""
 
     case: MutationCase
     outcome: SendOutcome

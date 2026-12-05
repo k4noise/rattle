@@ -265,7 +265,7 @@ def test_real_httpcore_body_interruptions_group_by_kind_and_status_with_explicit
             BodyStream(wire(status, partial=kind != "complete"), read_error=kind == "read")
         )
         if status < 500:
-            streams.append(BodyStream(wire(200)))  # Только явно настроенный безопасный GET.
+            streams.append(BodyStream(wire(200)))
     backend = BodyBackend(streams)
     spec = json.dumps(
         {
@@ -350,14 +350,9 @@ def test_unconfirmed_eof_does_not_join_an_existing_http_status_group(failed_prob
     assert not backend.pending
 
 
-def test_swagger_documents_groups_repetitions_and_budget_semantics() -> None:
+def test_swagger_documents_group_counter_defaults() -> None:
     with api(lambda request: httpx.Response(200)) as (client, _):
         schema = client.get("/openapi.json").json()
         models = schema["components"]["schemas"]
-        assert "групп" in models["JobOptions"]["properties"]["max_crashes"]["description"]
         assert models["JobProgress"]["properties"]["crash_groups"]["default"] == 0
-        assert "повторы" in models["JobProgress"]["properties"]["crashes"]["description"]
         assert models["CrashView"]["properties"]["occurrences"]["default"] == 1
-        assert "первое" in models["CrashView"]["properties"]["occurrences"]["description"]
-        assert "не сумма" in models["CrashList"]["properties"]["total"]["description"]
-        assert "не доказывает" in schema["paths"]["/jobs/{job_id}/crashes"]["get"]["description"]

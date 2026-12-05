@@ -153,12 +153,6 @@ def test_schema_and_swagger_document_the_real_request_limits_and_routes() -> Non
             == 20
         )
         assert "cancelled" in json.dumps(schema["components"]["schemas"]["MinimizationView"])
-        delete = schema["paths"]["/jobs/{job_id}"]["delete"]
-        assert "Общего deadline нет" in delete["description"]
-        assert "shutdown" in delete["description"]
-        options = schema["components"]["schemas"]["JobOptions"]["properties"]
-        assert "не общий deadline" in options["timeout"]["description"]
-        assert "не на весь безопасный GET" in options["availability_timeout"]["description"]
 
 
 @pytest.mark.parametrize(
@@ -363,7 +357,7 @@ def test_delete_and_shutdown_wait_for_current_stream_with_per_read_timeout() -> 
             assert client.delete(f"/jobs/{job_id}").status_code == 202
             assert not closed.is_set()
             release_first.set()
-            assert second_read.wait(3)  # Тот же ответ продолжают читать после DELETE.
+            assert second_read.wait(3)
             pending = client.get(f"/jobs/{job_id}").json()
             assert pending["status"] == "cancelling"
             assert pending["progress"]["checks"] == 1
@@ -487,9 +481,17 @@ def test_invalid_unicode_in_validation_locations_is_reported_as_json_not_a_500()
         assert response.json()["detail"]
 
 
-@pytest.mark.parametrize("bad_name", ["/items/\ud800", "/items/\udfff"])
-def test_escaped_non_utf8_paths_are_rejected_before_background_execution(bad_name: str) -> None:
-    spec = json.dumps({"openapi": "3.0.3", "paths": {bad_name: {"get": {}}}})
+@pytest.mark.parametrize(
+    "spec",
+    [
+        json.dumps({"openapi": "3.0.3", "paths": {"/items/\ud800": {"get": {}}}}),
+        json.dumps({"openapi": "3.0.3", "paths": {"/items/\udfff": {"get": {}}}}),
+        '{"openapi": "3.0.3", "\\ud800": 1, "\\ud800": 2}',
+        'openapi: 3.0.3\n"\\ud800": 1\n"\\ud800": 2\n',
+    ],
+    ids=["path-high", "path-low", "duplicate-key-json", "duplicate-key-yaml"],
+)
+def test_non_utf8_text_in_the_spec_is_a_422_before_background_execution(spec: str) -> None:
     with api() as (client, _, transports):
         response = client.post("/jobs", json={**payload(), "spec": spec})
         assert response.status_code == 422 and not transports

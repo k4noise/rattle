@@ -2,7 +2,14 @@ import pytest
 
 from rattle.exceptions import GenerationLimitError, NoExampleError, UnsupportedSchemaError
 from rattle.generation import RequestGenerator
-from rattle.models import EndpointSpec, ParameterSpec, ParamLocation, RequestBodySpec, SchemaSpec
+from rattle.models import (
+    EndpointSpec,
+    ParameterSpec,
+    ParamLocation,
+    RequestBodySpec,
+    SchemaSpec,
+    SchemaType,
+)
 
 
 def _impossible() -> SchemaSpec:
@@ -103,7 +110,9 @@ def test_empty_array_fallback_reports_why_no_item_was_built() -> None:
 
 
 @pytest.mark.parametrize("kind", ["any", "object"])
-def test_warnings_from_an_unselected_object_candidate_do_not_leak_into_null(kind: str) -> None:
+def test_warnings_from_an_unselected_object_candidate_do_not_leak_into_null(
+    kind: SchemaType,
+) -> None:
     schema = SchemaSpec(
         schema_type=kind,
         nullable=True,

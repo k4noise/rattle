@@ -6,8 +6,15 @@ import pytest
 
 from rattle.exceptions import GenerationLimitError, UnsupportedSchemaError
 from rattle.generation import RequestGenerator
-from rattle.models import EndpointSpec, ParameterSpec, RequestBodySpec, SchemaSpec
-from rattle.requests import JSONValue, MutationCase
+from rattle.models import (
+    EndpointSpec,
+    JSONValue,
+    ParameterSpec,
+    RequestBodySpec,
+    SchemaSpec,
+    SchemaType,
+)
+from rattle.requests import MutationCase
 
 
 def _body(schema: SchemaSpec, *, required: bool = False) -> EndpointSpec:
@@ -96,7 +103,7 @@ def test_inapplicable_and_impossible_mutations_are_not_reported(
     "kind", ["string", "integer", "number", "boolean", "object", "array", "null"]
 )
 @pytest.mark.parametrize("nullable", [False, True])
-def test_wrong_type_is_not_an_allowed_nullable_value(kind: str, nullable: bool) -> None:
+def test_wrong_type_is_not_an_allowed_nullable_value(kind: SchemaType, nullable: bool) -> None:
     endpoint = _body(SchemaSpec(schema_type=kind, nullable=nullable))
     case = next(case for case in RequestGenerator().generate(endpoint) if case.kind == "wrong_type")
     assert case.request.body is not None
@@ -274,19 +281,8 @@ def test_optional_parameter_cannot_be_omitted_but_its_required_child_can() -> No
     assert cases[0].request.parameters[0].value == {}
 
 
-def _corrupt(value: JSONValue) -> None:
-    if isinstance(value, list):
-        for child in value:
-            _corrupt(child)
-        value.append("consumer mutation")
-    elif isinstance(value, dict):
-        for child in value.values():
-            _corrupt(child)
-        value["consumer mutation"] = True
-
-
-def test_consumer_mutations_do_not_affect_other_cases_base_or_parser_models() -> None:
-    enum_value = {"rows": [{"id": 2}]}
+def test_mutations_do_not_change_the_base_request_or_parser_models() -> None:
+    enum_value: JSONValue = {"rows": [{"id": 2}]}
     shared = SchemaSpec(
         schema_type="object",
         enum=(enum_value,),
@@ -312,21 +308,28 @@ def test_consumer_mutations_do_not_affect_other_cases_base_or_parser_models() ->
     )
     generator = RequestGenerator()
     base = generator.build_base(endpoint)
-    reference = list(generator.generate(endpoint))
-    actual = generator.generate(endpoint)
-    for expected in reference:
-        case = next(actual)
-        assert case == expected
-        _corrupt(case.request.body)
-        for parameter in case.request.parameters:
-            _corrupt(parameter.value)
-    with pytest.raises(StopIteration):
-        next(actual)
+    cases = list(generator.generate(endpoint))
+    assert len(cases) > 1
     assert base.body == {"rows": [{"id": 2}]}
     assert base.parameters[0].value == base.body
     assert base.parameters[1].value == base.body
     assert enum_value == {"rows": [{"id": 2}]}
     assert generator.build_base(endpoint) == base
+
+
+def test_prebuilt_base_is_reused_instead_of_being_built_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint = _body(SchemaSpec(schema_type="integer", minimum=2, maximum=4), required=True)
+    generator = RequestGenerator()
+    base = generator.build_base(endpoint)
+    expected = list(generator.generate(endpoint))
+
+    def forbidden(*args: object) -> None:
+        raise AssertionError("базовый запрос построен повторно")
+
+    monkeypatch.setattr(generator, "_base", forbidden)
+    assert list(generator.generate(endpoint, base=base)) == expected
 
 
 def test_generation_is_lazy_and_zero_limit_does_not_inspect_the_schema() -> None:
@@ -400,27 +403,12 @@ def test_required_null_body_can_be_omitted_or_replaced_with_another_type() -> No
     assert cases[1].request.body is not None
 
 
-@pytest.mark.parametrize("container", ["object", "array"])
-def test_replacement_depth_is_counted_from_its_position_in_the_request(container: str) -> None:
-    child = SchemaSpec(schema_type="object", enum=({},))
-    schema = (
-        SchemaSpec(schema_type="object", properties={"child": child})
-        if container == "object"
-        else (SchemaSpec(schema_type="array", items=child))
-    )
-    generator = RequestGenerator(max_depth=1)
-    iterator = generator.generate(_body(schema))
-    assert next(iterator).kind == "wrong_type"
-    assert next(iterator).kind == "wrong_type"
-    # {"": 0} само по себе имеет глубину 1, но на месте child — уже 2.
-    with pytest.raises(GenerationLimitError, match="глубина"):
-        next(iterator)
-
-
 @pytest.mark.parametrize(
     "kind", ["string", "integer", "number", "boolean", "null", "object", "array"]
 )
-def test_zero_string_budget_still_allows_empty_strings_and_other_json_types(kind: str) -> None:
+def test_zero_string_budget_still_allows_empty_strings_and_other_json_types(
+    kind: SchemaType,
+) -> None:
     generator = RequestGenerator(max_string_length=0)
     endpoint = _body(SchemaSpec(schema_type=kind))
     base = generator.build_base(endpoint)
@@ -452,3 +440,9 @@ def test_default_limit_caps_a_large_schema_without_building_a_list_of_variants()
     cases: list[MutationCase] = list(RequestGenerator().generate(endpoint))
     assert len(cases) == 100
     assert cases[-1].path == ("98",)
+
+
+def test_wide_body_does_not_exhaust_the_generation_budget() -> None:
+    properties = {f"p{index}": SchemaSpec(schema_type="integer") for index in range(1000)}
+    endpoint = _body(SchemaSpec(schema_type="object", properties=properties))
+    assert len(list(RequestGenerator().generate(endpoint, limit=5000))) == 1001

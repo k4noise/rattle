@@ -1,14 +1,10 @@
-"""Ограниченное построение и проверка JSON-значений по моделям парсера."""
-
 import math
 from dataclasses import dataclass
 from typing import TypeGuard
 
 from rattle.exceptions import GenerationLimitError, NoExampleError, UnsupportedSchemaError
-from rattle.models import SchemaSpec
-from rattle.requests import GenerationWarningKind, JSONPath, JSONValue
-
-_TYPES = frozenset({"any", "string", "integer", "number", "boolean", "null", "object", "array"})
+from rattle.models import JSONValue, SchemaSpec, SchemaType
+from rattle.requests import GenerationWarningKind, JSONPath
 
 
 def is_number(value: object) -> TypeGuard[int | float]:
@@ -40,13 +36,11 @@ class _ValueWarning:
 
 
 class SchemaValues:
-    """Контекст одного вызова генератора: бюджеты и снимки enum не разделяются."""
+    """Состояние одного вызова генератора: лимиты и предупреждения"""
 
     def __init__(self, limits: ValueLimits) -> None:
         self.limits = limits
         self._visits = 0
-        self._prepared: dict[int, SchemaSpec] = {}
-        self._enums: dict[int, tuple[JSONValue, ...]] = {}
         self.warnings: list[_ValueWarning] = []
 
     def step(self, depth: int = 0) -> None:
@@ -66,34 +60,8 @@ class SchemaValues:
             raise GenerationLimitError("Превышена максимальная длина строки")
         return "a" * length
 
-    def clone(
-        self, value: object, depth: int = 0, active: frozenset[int] = frozenset()
-    ) -> JSONValue:
-        self.step(depth)
-        if value is None or isinstance(value, (bool, int)):
-            return value
-        if isinstance(value, str):
-            self.check_string(value)
-            return value
-        if isinstance(value, float) and math.isfinite(value):
-            return value
-        if isinstance(value, (list, dict)):
-            if id(value) in active:
-                raise UnsupportedSchemaError("Цикл внутри JSON-значения")
-            active = active | {id(value)}
-            if isinstance(value, list):
-                return [self.clone(item, depth + 1, active) for item in value]
-            result: dict[str, JSONValue] = {}
-            for key, item in value.items():
-                if not isinstance(key, str):
-                    raise UnsupportedSchemaError("Ключ JSON-объекта должен быть строкой")
-                self.check_string(key)
-                result[key] = self.clone(item, depth + 1, active)
-            return result
-        raise UnsupportedSchemaError("Допускаются только конечные JSON-значения")
-
     def equal(self, left: JSONValue, right: JSONValue, depth: int = 0) -> bool:
-        """JSON-сравнение для enum: true != 1, но числа 1 и 1.0 равны."""
+        """Сравнение для перечислени, где `true` не равно `1`, а `1` и `1.0` равны"""
         self.step(depth)
         if is_number(left) and is_number(right):
             return left == right
@@ -108,43 +76,6 @@ class SchemaValues:
                 self.equal(item, right[key], depth + 1) for key, item in left.items()
             )
         return left == right
-
-    def prepare(
-        self, schema: SchemaSpec, active: frozenset[int] = frozenset(), depth: int = 0
-    ) -> None:
-        self.step(depth)
-        identity = id(schema)
-        if identity in active or schema.is_recursive:
-            raise UnsupportedSchemaError("Рекурсивная генерация пока не поддерживается")
-        if identity in self._prepared:
-            return
-        if schema.schema_type not in _TYPES:
-            raise UnsupportedSchemaError(f"Неизвестный тип: {schema.schema_type}")
-        if schema.pattern is not None or schema.fmt is not None:
-            raise UnsupportedSchemaError("Генерация по pattern/format пока не поддерживается")
-        for name, bound in (("minimum", schema.minimum), ("maximum", schema.maximum)):
-            if bound is not None and (
-                not is_number(bound) or isinstance(bound, float) and not math.isfinite(bound)
-            ):
-                raise UnsupportedSchemaError(f"Некорректное ограничение {name}")
-        for name, length in (("minLength", schema.min_length), ("maxLength", schema.max_length)):
-            if length is not None and (
-                isinstance(length, bool) or not isinstance(length, int) or length < 0
-            ):
-                raise UnsupportedSchemaError(f"Некорректное ограничение {name}")
-        self._enums[identity] = tuple(self.clone(value) for value in schema.enum)
-        active = active | {identity}
-        for name, child in schema.properties.items():
-            if not isinstance(name, str) or not isinstance(child, SchemaSpec):
-                raise UnsupportedSchemaError("Некорректное описание properties")
-            self.prepare(child, active, depth + 1)
-        for name in schema.required_fields:
-            self.step()
-            if not isinstance(name, str):
-                raise UnsupportedSchemaError("required должен содержать имена полей")
-        if schema.items is not None:
-            self.prepare(schema.items, active, depth + 1)
-        self._prepared[identity] = schema
 
     def allows_type(self, schema: SchemaSpec, value: JSONValue) -> bool:
         if value is None:
@@ -165,11 +96,11 @@ class SchemaValues:
         return kind == "array" and isinstance(value, list)
 
     def in_enum(self, schema: SchemaSpec, value: JSONValue) -> bool:
-        return any(self.equal(value, choice) for choice in self._enums[id(schema)])
+        return any(self.equal(value, choice) for choice in schema.enum)
 
     def matches(self, schema: SchemaSpec, value: JSONValue, depth: int = 0) -> bool:
         self.step(depth)
-        if self._enums[id(schema)] and not self.in_enum(schema, value):
+        if schema.enum and not self.in_enum(schema, value):
             return False
         if not self.allows_type(schema, value):
             return False
@@ -194,20 +125,19 @@ class SchemaValues:
         return True
 
     def build(self, schema: SchemaSpec) -> JSONValue:
-        """warnings описывают только результат этого построения, с относительными путями."""
         self.warnings.clear()
-        self.prepare(schema)
         return self._build(schema, 0, ())
 
     def _build(self, schema: SchemaSpec, depth: int, path: JSONPath) -> JSONValue:
         self.step(depth)
-        choices = self._enums[id(schema)]
-        if choices:
-            for value in choices:
+        self._check_supported(schema, depth, nested=bool(schema.enum))
+        if schema.enum:
+            for value in schema.enum:
                 if self.matches(schema, value, depth):
-                    return self.clone(value, depth)
+                    self._check_strings(value, depth)
+                    return value
             raise NoExampleError("Ни одно значение enum не удовлетворяет ограничениям")
-        kinds = [schema.schema_type]
+        kinds: list[SchemaType] = [schema.schema_type]
         if schema.schema_type == "any":
             kinds = ["object"] if schema.properties or schema.required_fields else []
             if schema.items is not None:
@@ -227,7 +157,33 @@ class SchemaValues:
             del self.warnings[warning_count:]
         raise NoExampleError("Не удалось построить значение для схемы")
 
-    def _make(self, kind: str, schema: SchemaSpec, depth: int, path: JSONPath) -> JSONValue:
+    def _check_supported(self, schema: SchemaSpec, depth: int, *, nested: bool) -> None:
+        if schema.is_recursive:
+            raise UnsupportedSchemaError("Рекурсивная генерация пока не поддерживается")
+        if schema.pattern is not None or schema.fmt is not None:
+            raise UnsupportedSchemaError("Генерация по pattern и format не поддерживается")
+        if nested:
+            children = list(schema.properties.values())
+            if schema.items is not None:
+                children.append(schema.items)
+            for child in children:
+                self.step(depth + 1)
+                self._check_supported(child, depth + 1, nested=True)
+
+    def _check_strings(self, value: JSONValue, depth: int) -> None:
+        """Проверяет длину строк и ключей в значении из `enum`."""
+        self.step(depth)
+        if isinstance(value, str):
+            self.check_string(value)
+        elif isinstance(value, list):
+            for item in value:
+                self._check_strings(item, depth + 1)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                self.check_string(key)
+                self._check_strings(item, depth + 1)
+
+    def _make(self, kind: SchemaType, schema: SchemaSpec, depth: int, path: JSONPath) -> JSONValue:
         if kind == "null":
             return None
         if kind == "boolean":

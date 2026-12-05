@@ -80,7 +80,11 @@ def ordered_cases(
     consumed: list[MutationCase] = []
 
     def generate(
-        self: RequestGenerator, endpoint: EndpointSpec, *, limit: int = 100
+        self: RequestGenerator,
+        endpoint: EndpointSpec,
+        *,
+        limit: int = 100,
+        base: RequestData | None = None,
     ) -> Iterator[MutationCase]:
         for candidate in islice(cases, limit):
             consumed.append(candidate)
@@ -131,7 +135,6 @@ def test_unreproduced_first_crash_is_not_retried_or_replaced_by_repeats() -> Non
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        # Перепроверка видит другую сигнатуру. Она не становится отдельной группой.
         return httpx.Response(503 if calls == 2 else 500, content=str(calls).encode())
 
     with managed(handler) as (manager, _):
@@ -335,7 +338,11 @@ def test_network_stop_after_repeats_keeps_groups_and_last_attempt(
 
 def test_generation_error_after_repeats_preserves_groups(monkeypatch: pytest.MonkeyPatch) -> None:
     def generate(
-        self: RequestGenerator, endpoint: EndpointSpec, *, limit: int = 100
+        self: RequestGenerator,
+        endpoint: EndpointSpec,
+        *,
+        limit: int = 100,
+        base: RequestData | None = None,
     ) -> Iterator[MutationCase]:
         yield case(1)
         yield case(2)

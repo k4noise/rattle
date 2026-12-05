@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rattle"
-version = "0.1.0"
+dynamic = ["version"]
 description = "HTTP API fuzzing service with request minimization"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,6 +25,9 @@ dev = [
     "types-pyyaml>=6.0",
     "httpx2>=2.16.2",
 ]
+
+[tool.hatch.version]
+path = "src/rattle/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rattle"]

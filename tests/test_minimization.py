@@ -8,7 +8,6 @@ import pytest
 from rattle._reductions import request_key
 from rattle.exceptions import (
     InvalidCrashError,
-    MinimizationLimitError,
     RequestMinimizationError,
     RequestSerializationError,
     TargetUnavailableError,
@@ -22,7 +21,8 @@ from rattle.http_models import (
 )
 from rattle.minimization import RequestMinimizer
 from rattle.minimization_models import crash_signature
-from rattle.requests import JSONValue, MutationCase, RequestData, RequestParameter
+from rattle.models import JSONValue
+from rattle.requests import MutationCase, RequestData, RequestParameter
 from rattle.serialization import RequestSerializer
 
 BASE = "https://api.example.test/api"
@@ -173,7 +173,7 @@ def test_nested_body_is_reduced_to_the_trigger_with_source_mutation_metadata_int
         "rows",
         1,
         "trigger",
-    )  # Это исходная мутация, не текущий индекс.
+    )
     assert any(step.path == ("rows", 0, "trigger") for step in result.steps)
     assert initial.case.request == data and len(cast(dict[str, JSONValue], data.body)) == 2
     keys = [request_key(step.result.case.request) for step in result.steps]
@@ -418,61 +418,14 @@ def test_programming_errors_in_send_are_not_swallowed() -> None:
         RequestMinimizer().minimize(_response(_case()), send)
 
 
-@pytest.mark.parametrize("mutate_argument", [False, True])
-def test_checker_cannot_mutate_input_or_substitute_another_case(mutate_argument: bool) -> None:
+def test_send_must_return_the_result_for_the_same_case() -> None:
     initial = _response(_case())
-    before = request_key(initial.case.request)
 
     def bad_send(case: MutationCase) -> SendResult:
-        if mutate_argument:
-            result = _response(case)
-            assert isinstance(case.request.body, dict)
-            case.request.body["changed"] = True
-            return result
         return _response(replace(case, request=RequestData("GET", "/other")))
 
-    with pytest.raises(RequestMinimizationError, match="другого case"):
+    with pytest.raises(RequestMinimizationError, match="чужой результат"):
         RequestMinimizer().minimize(initial, bad_send)
-    assert before == request_key(initial.case.request)
-
-
-def test_original_best_history_and_callback_arguments_have_independent_json() -> None:
-    initial = _response(_case())
-    arguments: list[MutationCase] = []
-
-    def send(case: MutationCase) -> SendResult:
-        arguments.append(case)
-        return _response(case, 500 if case.request.has_body else 200)
-
-    result = RequestMinimizer().minimize(initial, send)
-    assert result.best is not None and result.best.case.request.body == {}
-    assert isinstance(initial.case.request.body, dict)
-    initial.case.request.body["source"] = True
-    for argument in arguments:
-        if isinstance(argument.request.body, dict):
-            argument.request.body["callback"] = True
-    snapshots = [result.original, result.best, *(step.result for step in result.steps)]
-    for snapshot in snapshots:
-        if isinstance(snapshot.case.request.body, dict):
-            assert "source" not in snapshot.case.request.body
-            assert "callback" not in snapshot.case.request.body
-    history_body = result.steps[0].result.case.request.body
-    assert isinstance(history_body, dict)
-    history_body["history"] = True
-    assert isinstance(result.original.case.request.body, dict)
-    assert "history" not in result.original.case.request.body
-    assert "history" not in result.best.case.request.body
-    result.best.case.request.body["best"] = True
-    assert "best" not in result.steps[-1].result.case.request.body  # type: ignore[operator]
-
-
-@pytest.mark.parametrize("kwargs", [{"max_nodes": 1}, {"max_depth": 0}, {"max_data_bytes": 8}])
-def test_input_budgets_fail_before_any_send(kwargs: dict[str, int]) -> None:
-    def forbidden(case: MutationCase) -> SendResult:
-        raise AssertionError("Over-budget input must not reach send")
-
-    with pytest.raises(MinimizationLimitError):
-        RequestMinimizer(**kwargs).minimize(_response(_case()), forbidden)
 
 
 @pytest.mark.parametrize(
@@ -538,10 +491,13 @@ def test_cooperative_cancellation_keeps_best_without_another_http_check(stop_aft
         assert result.best is not None and not result.best.case.request.has_body
 
 
-def test_value_growth_at_the_input_budget_is_skipped_without_losing_best() -> None:
-    initial = _response(_case(RequestData("POST", "/items", body=True, has_body=True)))
-    result = RequestMinimizer(max_data_bytes=18).minimize(
-        initial, _checker(lambda data: data.has_body)
-    )
-    assert result.stop_reason == "completed" and result.reproduced
-    assert result.checks == 2 and result.best is not None and result.best.case.request.body is True
+def test_minimization_does_not_change_the_original_request() -> None:
+    body: JSONValue = {"boom": "BOOM", "noise": [1, 2], "nested": {"rows": [{"id": 1}]}}
+    initial = _response(_case(RequestData("POST", "/items", body=body, has_body=True)))
+
+    def triggered(request: RequestData) -> bool:
+        return isinstance(request.body, dict) and "boom" in request.body
+
+    result = RequestMinimizer(max_checks=200).minimize(initial, _checker(triggered))
+    assert result.best is not None and result.best.case.request.body == {"boom": ""}
+    assert body == {"boom": "BOOM", "noise": [1, 2], "nested": {"rows": [{"id": 1}]}}

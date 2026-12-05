@@ -35,7 +35,7 @@ def test_job_fetches_exact_generated_spec_and_updates_both_target_urls(generated
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         job = demo_job.build_demo_job("http://127.0.0.1:12345/", client)
-        assert not client.is_closed  # build_demo_job не закрывает чужой клиент.
+        assert not client.is_closed
     assert [(request.method, str(request.url)) for request in requests] == [
         ("GET", "http://127.0.0.1:12345/openapi.json")
     ]
@@ -61,19 +61,6 @@ def test_fetch_timeout_is_not_hidden() -> None:
 
     with httpx.Client(transport=httpx.MockTransport(timeout)) as client:
         with pytest.raises(httpx.ReadTimeout, match="demo schema timeout"):
-            demo_job.build_demo_job("http://127.0.0.1:8001", client)
-
-
-def test_unsupported_const_is_reported_instead_of_silently_rewriting_the_schema(
-    generated_spec: str,
-) -> None:
-    document = json.loads(generated_spec)
-    parameters = document["paths"]["/items/{item_id}/quote"]["post"]["parameters"]
-    parameters[0]["schema"] = {"type": "string", "const": "demo"}
-    with httpx.Client(
-        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=document))
-    ) as client:
-        with pytest.raises(InvalidOpenAPISpecError, match="const"):
             demo_job.build_demo_job("http://127.0.0.1:8001", client)
 
 

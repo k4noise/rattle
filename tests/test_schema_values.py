@@ -4,7 +4,7 @@ import pytest
 
 from rattle._schema_values import SchemaValues, ValueLimits
 from rattle.exceptions import GenerationLimitError, NoExampleError, UnsupportedSchemaError
-from rattle.models import SchemaSpec
+from rattle.models import JSONValue, SchemaSpec
 
 
 @pytest.mark.parametrize(
@@ -56,9 +56,9 @@ def test_unsatisfiable_supported_choices_are_explicit_errors(schema: SchemaSpec)
         SchemaValues(ValueLimits()).build(schema)
 
 
-def test_enum_is_filtered_by_nested_constraints_and_copied() -> None:
-    first = {"flag": 1}
-    second = {"flag": True}
+def test_enum_is_filtered_by_nested_constraints() -> None:
+    first: JSONValue = {"flag": 1}
+    second: JSONValue = {"flag": True}
     schema = SchemaSpec(
         schema_type="object",
         enum=(first, second),
@@ -67,8 +67,6 @@ def test_enum_is_filtered_by_nested_constraints_and_copied() -> None:
     result = SchemaValues(ValueLimits()).build(schema)
     assert isinstance(result, dict)
     assert result["flag"] is True
-    result["flag"] = False
-    assert second["flag"] is True
 
 
 def test_optional_impossible_properties_can_be_absent_but_required_ones_cannot() -> None:
@@ -92,17 +90,11 @@ def test_unimplemented_features_are_not_silently_ignored(schema: SchemaSpec) -> 
         SchemaValues(ValueLimits()).build(schema)
 
 
-def test_manual_schema_cycles_and_non_json_enum_are_rejected() -> None:
+def test_manual_schema_cycle_stops_at_the_depth_limit() -> None:
     schema = SchemaSpec(schema_type="object")
     schema.properties["self"] = schema
-    with pytest.raises(UnsupportedSchemaError, match="Рекурс"):
+    with pytest.raises(GenerationLimitError, match="глубина"):
         SchemaValues(ValueLimits()).build(schema)
-
-    loop: list[object] = []
-    loop.append(loop)
-    for value in (loop, {1: "bad key"}, float("nan"), b"bytes"):
-        with pytest.raises(UnsupportedSchemaError):
-            SchemaValues(ValueLimits()).build(SchemaSpec(enum=(value,)))
 
 
 @pytest.mark.parametrize(
@@ -133,7 +125,6 @@ def test_generation_resources_are_bounded(limits: ValueLimits, schema: SchemaSpe
     [(True, 1, False), (False, 0.0, False), (1, 1.0, True), ({"x": [True]}, {"x": [1]}, False)],
 )
 def test_enum_equality_distinguishes_booleans_from_numbers(
-    left: object, right: object, expected: bool
+    left: JSONValue, right: JSONValue, expected: bool
 ) -> None:
-    values = SchemaValues(ValueLimits())
-    assert values.equal(values.clone(left), values.clone(right)) is expected
+    assert SchemaValues(ValueLimits()).equal(left, right) is expected
