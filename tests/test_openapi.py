@@ -6,7 +6,7 @@ from rattle.exceptions import InvalidOpenAPISpecError
 from rattle.openapi import OpenAPIParser
 
 
-def test_parse_json_spec_with_params_and_body(parser: OpenAPIParser) -> None:
+def test_json_spec(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {
             "openapi": "3.0.3",
@@ -99,7 +99,7 @@ def test_parse_json_spec_with_params_and_body(parser: OpenAPIParser) -> None:
     assert body_schema.properties["age"].maximum == 120
 
 
-def test_parse_yaml_spec_with_refs_and_path_level_parameters(parser: OpenAPIParser) -> None:
+def test_yaml_spec(parser: OpenAPIParser) -> None:
     raw = """
 openapi: "3.0.1"
 info:
@@ -181,7 +181,7 @@ components:
     assert order_schema.properties["tags"].items.schema_type == "string"
 
 
-def test_recursive_schema_ref_stops_without_infinite_recursion(parser: OpenAPIParser) -> None:
+def test_recursive_ref(parser: OpenAPIParser) -> None:
     raw = """
 openapi: "3.0.3"
 paths:
@@ -219,7 +219,7 @@ components:
     assert node.properties["children"].items.is_recursive is True
 
 
-def test_direct_ref_alias_cycle_raises_error(parser: OpenAPIParser) -> None:
+def test_ref_cycle(parser: OpenAPIParser) -> None:
     raw = """
 openapi: "3.0.3"
 paths:
@@ -327,12 +327,12 @@ components:
         ),
     ],
 )
-def test_invalid_specs_raise_custom_error(parser: OpenAPIParser, raw_spec: str | bytes) -> None:
+def test_invalid_specs(parser: OpenAPIParser, raw_spec: str | bytes) -> None:
     with pytest.raises(InvalidOpenAPISpecError):
         parser.parse(raw_spec)
 
 
-def test_nullable_type_list_anyof_allof_and_non_json_body(parser: OpenAPIParser) -> None:
+def test_nullable_forms(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {
             "openapi": "3.1.0",
@@ -398,7 +398,7 @@ def test_nullable_type_list_anyof_allof_and_non_json_body(parser: OpenAPIParser)
     assert upload_endpoint.request_body is None
 
 
-def test_json_pointer_unescapes_tilde_and_slash(parser: OpenAPIParser) -> None:
+def test_pointer_escapes(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {
             "openapi": "3.0.3",
@@ -433,62 +433,47 @@ def test_json_pointer_unescapes_tilde_and_slash(parser: OpenAPIParser) -> None:
     assert body.schema.properties["id"].schema_type == "integer"
 
 
-def test_parser_can_be_reused_for_different_documents(parser: OpenAPIParser) -> None:
-    specs = []
-    for title, path, schema_type in (
-        ("First API", "/first", "string"),
-        ("Second API", "/second", "integer"),
-    ):
-        raw = json.dumps(
-            {
-                "openapi": "3.0.3",
-                "info": {"title": title, "version": "1.0.0"},
-                "paths": {
-                    path: {
-                        "post": {
-                            "requestBody": {
-                                "content": {
-                                    "application/json": {
-                                        "schema": {"$ref": "#/components/schemas/Payload"}
-                                    }
-                                }
-                            },
-                            "responses": {"200": {"description": "OK"}},
-                        }
-                    }
-                },
-                "components": {"schemas": {"Payload": {"type": schema_type}}},
-            }
-        )
-        specs.append(parser.parse(raw))
-
-    first, second = specs
-    assert [(endpoint.method, endpoint.path) for endpoint in first.endpoints] == [
-        ("POST", "/first")
-    ]
-    assert [(endpoint.method, endpoint.path) for endpoint in second.endpoints] == [
-        ("POST", "/second")
-    ]
-
-    first_body = first.endpoints[0].request_body
-    second_body = second.endpoints[0].request_body
-    assert first_body is not None
-    assert second_body is not None
-    assert first_body.schema.schema_type == "string"
-    assert second_body.schema.schema_type == "integer"
+def _body_spec(path: str, schema: object, **extra: object) -> str:
+    operations = {"post": {"requestBody": {"content": {"application/json": {"schema": schema}}}}}
+    return json.dumps({"openapi": "3.0.3", "paths": {path: operations}, **extra})
 
 
-def test_parser_can_be_reused_after_invalid_document(parser: OpenAPIParser) -> None:
-    with pytest.raises(InvalidOpenAPISpecError):
-        parser.parse("{broken json")
-
-    raw = json.dumps(
-        {
-            "openapi": "3.0.3",
-            "info": {"title": "Recovery API", "version": "1.0.0"},
-            "paths": {"/ping": {"get": {"responses": {"200": {"description": "OK"}}}}},
-        }
+def test_no_state_between_documents(parser: OpenAPIParser) -> None:
+    reference = {"$ref": "#/components/schemas/Payload"}
+    first = parser.parse(
+        _body_spec(
+            "/first", reference, components={"schemas": {"Payload": {"type": "string"}}}
+        ).replace('"post"', '"head": {}, "post"')
     )
-    spec = parser.parse(raw)
+    second = parser.parse(
+        _body_spec("/second", reference, components={"schemas": {"Payload": {"type": "integer"}}})
+    )
+    paths = [[(e.method, e.path) for e in spec.endpoints] for spec in (first, second)]
+    assert paths == [[("POST", "/first")], [("POST", "/second")]]
+    first_body, second_body = first.endpoints[0].request_body, second.endpoints[0].request_body
+    assert first_body is not None and first_body.schema.schema_type == "string"
+    assert second_body is not None and second_body.schema.schema_type == "integer"
+    assert len(first.warnings) == 1 and second.warnings == ()
 
-    assert [(endpoint.method, endpoint.path) for endpoint in spec.endpoints] == [("GET", "/ping")]
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param("{broken json", id="syntax"),
+        pytest.param('{"openapi": "3.0.3", "a": 1, "a": 2}', id="duplicate-key"),
+        pytest.param(_body_spec("/x", {"$ref": "#/components/schemas/Payload"}), id="missing-ref"),
+        pytest.param(_body_spec("/x", {"$ref": "#/x-value/%GG"}), id="bad-pointer"),
+        pytest.param(
+            "openapi: 3.0.3\npaths:\n  /x:\n    post:\n      requestBody:\n        content:\n"
+            "          application/json:\n            schema:\n              enum: [&v [*v]]\n",
+            id="enum-cycle",
+        ),
+    ],
+)
+def test_reusable_after_error(parser: OpenAPIParser, broken: str) -> None:
+    with pytest.raises(InvalidOpenAPISpecError):
+        parser.parse(broken)
+    spec = parser.parse(_body_spec("/ok", {"type": "string", "enum": ["ok"]}))
+    body = spec.endpoints[0].request_body
+    assert body is not None and body.schema.enum == ("ok",)
+    assert [(endpoint.method, endpoint.path) for endpoint in spec.endpoints] == [("POST", "/ok")]

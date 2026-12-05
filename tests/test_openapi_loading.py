@@ -44,9 +44,7 @@ def _yaml_with_schema(schema: str) -> str:
         ('"012"', "012"),
     ],
 )
-def test_yaml_scalars_use_json_compatible_yaml_12_types(
-    parser: OpenAPIParser, literal: str, expected: object
-) -> None:
+def test_yaml_scalars(parser: OpenAPIParser, literal: str, expected: object) -> None:
     result = parser.parse(_yaml_with_schema(f"enum: [{literal}]\n"))
     body = result.endpoints[0].request_body
     assert body is not None
@@ -57,7 +55,7 @@ def test_yaml_scalars_use_json_compatible_yaml_12_types(
     json.dumps(value, allow_nan=False)
 
 
-def test_parser_does_not_modify_pyyaml_global_resolvers(parser: OpenAPIParser) -> None:
+def test_global_yaml_untouched(parser: OpenAPIParser) -> None:
     assert yaml.safe_load("on") is True
     parser.parse(_yaml_with_schema("enum: [on]\n"))
     assert yaml.safe_load("on") is True
@@ -72,9 +70,7 @@ def test_parser_does_not_modify_pyyaml_global_resolvers(parser: OpenAPIParser) -
         'openapi: "3.1.0"\npaths: {/x: {get: {}}}\nx-data: {key: 1, key: 2}\n',
     ],
 )
-def test_duplicate_keys_are_rejected_even_in_ignored_sections(
-    parser: OpenAPIParser, raw: str
-) -> None:
+def test_duplicate_keys(parser: OpenAPIParser, raw: str) -> None:
     with pytest.raises(InvalidOpenAPISpecError, match="Повторяющийся ключ"):
         parser.parse(raw)
 
@@ -91,29 +87,25 @@ def test_duplicate_keys_are_rejected_even_in_ignored_sections(
         "!!null not-null",
     ],
 )
-def test_non_json_tags_and_legacy_explicit_scalars_are_rejected(
-    parser: OpenAPIParser, literal: str
-) -> None:
+def test_non_json_tags(parser: OpenAPIParser, literal: str) -> None:
     with pytest.raises(InvalidOpenAPISpecError):
         parser.parse(_yaml_with_schema(f"enum: [{literal}]\n"))
 
 
 @pytest.mark.parametrize("literal", [".nan", ".inf", "-.Inf", "1e999"])
-def test_non_finite_yaml_numbers_are_spec_errors(parser: OpenAPIParser, literal: str) -> None:
+def test_non_finite_yaml_numbers(parser: OpenAPIParser, literal: str) -> None:
     with pytest.raises(InvalidOpenAPISpecError):
         parser.parse(_yaml_with_schema(f"enum: [{literal}]\n"))
 
 
 @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity", "1e999"])
-def test_non_finite_json_numbers_are_not_retried_as_yaml(
-    parser: OpenAPIParser, literal: str
-) -> None:
+def test_non_finite_json_numbers(parser: OpenAPIParser, literal: str) -> None:
     raw = json.dumps({"openapi": "3.1.0", "paths": {"/x": {"get": {}}}, "x-value": "NUMBER"})
     with pytest.raises(InvalidOpenAPISpecError):
         parser.parse(raw.replace('"NUMBER"', literal))
 
 
-def test_yaml_mapping_keys_must_be_strings(parser: OpenAPIParser) -> None:
+def test_yaml_keys_are_strings(parser: OpenAPIParser) -> None:
     raw = 'openapi: "3.1.0"\npaths: {/x: {get: {}}}\nx-data: {1: value}\n'
     with pytest.raises(InvalidOpenAPISpecError, match="ключи.*строк"):
         parser.parse(raw)
@@ -130,14 +122,12 @@ def test_yaml_mapping_keys_must_be_strings(parser: OpenAPIParser) -> None:
         'openapi: 3.0.3\npaths: {/x: {get: {}}}\nx-data: {"\\uD800": 1, "\\uD800": 2}',
     ],
 )
-def test_unpaired_unicode_surrogates_are_rejected_before_model_construction(
-    parser: OpenAPIParser, raw: str
-) -> None:
+def test_lone_surrogates(parser: OpenAPIParser, raw: str) -> None:
     with pytest.raises(InvalidOpenAPISpecError):
         parser.parse(raw)
 
 
-def test_valid_unicode_and_literal_escape_text_are_preserved(parser: OpenAPIParser) -> None:
+def test_valid_unicode(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {"openapi": "3.0.3", "info": {"title": r"\ud800"}, "paths": {"/товары/🚀": {"get": {}}}}
     )
@@ -145,17 +135,8 @@ def test_valid_unicode_and_literal_escape_text_are_preserved(parser: OpenAPIPars
     assert spec.endpoints[0].path == "/товары/🚀"
 
 
-def test_unicode_validation_visits_yaml_aliases_without_expanding_cycles(
+def test_unicode_check_with_aliases(
     parser: OpenAPIParser,
 ) -> None:
     raw = "openapi: 3.0.3\npaths: {/x: {get: {}}}\nx-data: &cycle {self: *cycle, text: ok}"
     assert len(parser.parse(raw).endpoints) == 1
-
-
-def test_parser_recovers_after_a_duplicate_key_error(parser: OpenAPIParser) -> None:
-    with pytest.raises(InvalidOpenAPISpecError):
-        parser.parse(_yaml_with_schema("type: string\ntype: integer\n"))
-
-    result = parser.parse(_yaml_with_schema("type: string\n"))
-    assert result.endpoints[0].request_body is not None
-    assert result.warnings == ()

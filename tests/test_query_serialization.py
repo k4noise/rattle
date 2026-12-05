@@ -1,5 +1,3 @@
-"""Query должен сохранять имена, значения и число пар после form-разбора."""
-
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -19,7 +17,7 @@ def _query(parameter: RequestParameter) -> str:
 
 @pytest.mark.parametrize("value", ["a&admin=true", "a+b", "a;b=c", "a#fragment"])
 @pytest.mark.parametrize("explode", [False, True])
-def test_allow_reserved_rejects_ambiguous_query_components(value: str, explode: bool) -> None:
+def test_ambiguous_components(value: str, explode: bool) -> None:
     values: tuple[JSONValue, ...] = (value, [value, "safe"], {"key": value})
     for data in values:
         with pytest.raises(UnsendableRequestError, match="allowReserved"):
@@ -34,13 +32,13 @@ def test_allow_reserved_rejects_ambiguous_query_components(value: str, explode: 
         {"key": "one,two"},
     ],
 )
-def test_allow_reserved_rejects_data_that_would_look_like_separators(value: JSONValue) -> None:
+def test_data_like_separators(value: JSONValue) -> None:
     with pytest.raises(UnsendableRequestError, match="allowReserved"):
         _query(RequestParameter("q", "query", value, "form", False, True))
 
 
 @pytest.mark.parametrize("value", ["a&admin=true", "a+b", "a;b=c", "a#fragment"])
-def test_without_allow_reserved_scalar_round_trips_through_query_parsers(value: str) -> None:
+def test_scalar_round_trip(value: str) -> None:
     raw = _query(RequestParameter("q&+;#", "query", value, "form", True))
     expected = [("q&+;#", value)]
     assert parse_qsl(raw, keep_blank_values=True, strict_parsing=True) == expected
@@ -48,7 +46,7 @@ def test_without_allow_reserved_scalar_round_trips_through_query_parsers(value: 
 
 
 @pytest.mark.parametrize("allow_reserved", [False, True])
-def test_scalar_reserved_characters_do_not_change_the_decoded_query(allow_reserved: bool) -> None:
+def test_reserved_characters(allow_reserved: bool) -> None:
     value = "/a?b:c@d!$'()*,=[]~ я"
     parameters = (
         RequestParameter("q/", "query", value, "form", True, allow_reserved),
@@ -65,7 +63,7 @@ def test_scalar_reserved_characters_do_not_change_the_decoded_query(allow_reserv
 
 
 @pytest.mark.parametrize("allow_reserved", [False, True])
-def test_exploded_arrays_keep_repeated_names_values_and_commas(allow_reserved: bool) -> None:
+def test_exploded_arrays(allow_reserved: bool) -> None:
     raw = _query(
         RequestParameter("q", "query", ["one,two", "/three?x=y", ""], "form", True, allow_reserved)
     )
@@ -77,7 +75,7 @@ def test_exploded_arrays_keep_repeated_names_values_and_commas(allow_reserved: b
 
 
 @pytest.mark.parametrize("allow_reserved", [False, True])
-def test_exploded_objects_encode_keys_independently_of_allow_reserved(allow_reserved: bool) -> None:
+def test_exploded_objects(allow_reserved: bool) -> None:
     raw = _query(
         RequestParameter(
             "q", "query", {"key&+;#,/": "/one?x=y", "empty": ""}, "form", True, allow_reserved
@@ -89,7 +87,7 @@ def test_exploded_objects_encode_keys_independently_of_allow_reserved(allow_rese
 
 
 @pytest.mark.parametrize("value", [["one", "/two?x=y"], {"key": "/one?x=y", "other": "two"}])
-def test_unambiguous_csv_collections_still_have_the_expected_pairs(value: JSONValue) -> None:
+def test_csv_collections(value: JSONValue) -> None:
     raw = _query(RequestParameter("q", "query", value, "form", False, True))
     expected = "one,/two?x=y" if isinstance(value, list) else "key,/one?x=y,other,two"
     assert parse_qsl(raw, keep_blank_values=True) == [("q", expected)]

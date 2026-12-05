@@ -1,5 +1,4 @@
 import json
-import socket
 from unittest.mock import patch
 
 import httpx
@@ -10,13 +9,7 @@ from rattle.demo import app
 from rattle.exceptions import InvalidOpenAPISpecError
 from rattle.job_models import JobCreate
 
-
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Demo job unit tests must not connect to sockets")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
+pytestmark = pytest.mark.usefixtures("no_network")
 
 
 @pytest.fixture
@@ -24,7 +17,7 @@ def generated_spec() -> str:
     return json.dumps(app.openapi(), ensure_ascii=False, indent=3) + "\n"
 
 
-def test_job_fetches_exact_generated_spec_and_updates_both_target_urls(generated_spec: str) -> None:
+def test_job_from_demo_spec(generated_spec: str) -> None:
     requests: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -47,7 +40,7 @@ def test_job_fetches_exact_generated_spec_and_updates_both_target_urls(generated
 
 
 @pytest.mark.parametrize("status", [302, 404, 500])
-def test_failed_fetch_is_not_replaced_with_a_static_schema(status: int) -> None:
+def test_failed_fetch(status: int) -> None:
     with httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(status, text="not a schema"))
     ) as client:
@@ -55,7 +48,7 @@ def test_failed_fetch_is_not_replaced_with_a_static_schema(status: int) -> None:
             demo_job.build_demo_job("http://127.0.0.1:8001", client)
 
 
-def test_fetch_timeout_is_not_hidden() -> None:
+def test_fetch_timeout() -> None:
     def timeout(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("demo schema timeout", request=request)
 
@@ -71,7 +64,7 @@ def test_fetch_timeout_is_not_hidden() -> None:
         (["--base-url", "http://127.0.0.1:54321"], "http://127.0.0.1:54321"),
     ],
 )
-def test_cli_outputs_only_a_ready_job_and_closes_its_client(
+def test_cli_prints_job(
     argv: list[str], base_url: str, generated_spec: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     client = httpx.Client(
@@ -88,7 +81,7 @@ def test_cli_outputs_only_a_ready_job_and_closes_its_client(
     assert job.availability_url == base_url + "/health"
 
 
-def test_cli_closes_its_client_without_emitting_a_job_on_invalid_spec(
+def test_cli_invalid_spec(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     client = httpx.Client(

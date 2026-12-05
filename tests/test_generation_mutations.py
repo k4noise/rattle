@@ -23,7 +23,7 @@ def _body(schema: SchemaSpec, *, required: bool = False) -> EndpointSpec:
     )
 
 
-def test_initial_mutation_kinds_and_metadata() -> None:
+def test_mutation_kinds() -> None:
     endpoint = _body(
         SchemaSpec(schema_type="integer", enum=(2, 3), minimum=2, maximum=4), required=True
     )
@@ -63,16 +63,14 @@ def test_initial_mutation_kinds_and_metadata() -> None:
         (SchemaSpec(schema_type="integer", minimum=2**100), "below_minimum", 2**100 - 1),
     ],
 )
-def test_boundary_mutations_really_cross_the_boundary(
-    schema: SchemaSpec, kind: str, expected: object
-) -> None:
+def test_boundary_mutations(schema: SchemaSpec, kind: str, expected: object) -> None:
     case = next(case for case in RequestGenerator().generate(_body(schema)) if case.kind == kind)
     assert case.request.body == expected
     json.dumps(case.request.body, allow_nan=False)
 
 
 @pytest.mark.parametrize("bound", [-1e308, 1e308])
-def test_number_boundaries_do_not_round_back_or_become_infinite(bound: float) -> None:
+def test_number_boundaries(bound: float) -> None:
     endpoint = _body(SchemaSpec(schema_type="number", minimum=bound, maximum=bound))
     cases = {case.kind: case for case in RequestGenerator().generate(endpoint)}
     below, above = cases["below_minimum"].request.body, cases["above_maximum"].request.body
@@ -93,9 +91,7 @@ def test_number_boundaries_do_not_round_back_or_become_infinite(bound: float) ->
         (SchemaSpec(max_length=1), ["too_long"]),
     ],
 )
-def test_inapplicable_and_impossible_mutations_are_not_reported(
-    schema: SchemaSpec, expected: list[str]
-) -> None:
+def test_no_inapplicable_mutations(schema: SchemaSpec, expected: list[str]) -> None:
     assert [case.kind for case in RequestGenerator().generate(_body(schema))] == expected
 
 
@@ -103,7 +99,7 @@ def test_inapplicable_and_impossible_mutations_are_not_reported(
     "kind", ["string", "integer", "number", "boolean", "object", "array", "null"]
 )
 @pytest.mark.parametrize("nullable", [False, True])
-def test_wrong_type_is_not_an_allowed_nullable_value(kind: SchemaType, nullable: bool) -> None:
+def test_wrong_type_not_null(kind: SchemaType, nullable: bool) -> None:
     endpoint = _body(SchemaSpec(schema_type=kind, nullable=nullable))
     case = next(case for case in RequestGenerator().generate(endpoint) if case.kind == "wrong_type")
     assert case.request.body is not None
@@ -132,9 +128,7 @@ def test_wrong_type_is_not_an_allowed_nullable_value(kind: SchemaType, nullable:
         (SchemaSpec(enum=(None, False, True, 0, 1)), 2),
     ],
 )
-def test_outside_enum_has_an_allowed_type_and_uses_json_equality(
-    schema: SchemaSpec, expected: object
-) -> None:
+def test_outside_enum(schema: SchemaSpec, expected: object) -> None:
     case = next(
         case for case in RequestGenerator().generate(_body(schema)) if case.kind == "outside_enum"
     )
@@ -150,11 +144,11 @@ def test_outside_enum_has_an_allowed_type_and_uses_json_equality(
         SchemaSpec(schema_type="null", enum=(None,)),
     ],
 )
-def test_enum_covering_the_entire_type_has_no_outside_enum_mutation(schema: SchemaSpec) -> None:
+def test_full_enum_has_no_outside(schema: SchemaSpec) -> None:
     assert [case.kind for case in RequestGenerator().generate(_body(schema))] == ["wrong_type"]
 
 
-def test_required_fields_are_sorted_and_nested_fields_keep_declaration_order() -> None:
+def test_field_order() -> None:
     schema = SchemaSpec(
         schema_type="object",
         required_fields=frozenset({"z", "a", "undeclared"}),
@@ -173,7 +167,7 @@ def test_required_fields_are_sorted_and_nested_fields_keep_declaration_order() -
     assert cases[-1].request.body == {"z": 0, "a": 0, "undeclared": None}
 
 
-def test_nested_array_paths_and_single_local_edits() -> None:
+def test_nested_array_paths() -> None:
     schema = SchemaSpec(
         schema_type="object",
         properties={
@@ -199,7 +193,7 @@ def test_nested_array_paths_and_single_local_edits() -> None:
     assert below.request.body == {"a/b~": [{"id": 2}, {"id": 0}]}
 
 
-def test_parameters_precede_body_and_keep_their_own_location() -> None:
+def test_parameters_before_body() -> None:
     schema = SchemaSpec(schema_type="integer")
     endpoint = EndpointSpec(
         "POST",
@@ -238,7 +232,7 @@ def test_parameters_precede_body_and_keep_their_own_location() -> None:
         assert changed.parameters[index + 1 :] == base.parameters[index + 1 :]
 
 
-def test_missing_path_parameter_is_a_logical_mutation_not_a_concrete_url() -> None:
+def test_missing_path_parameter() -> None:
     endpoint = EndpointSpec(
         "GET",
         "/items/{id}",
@@ -255,7 +249,7 @@ def test_missing_path_parameter_is_a_logical_mutation_not_a_concrete_url() -> No
     assert case.request.warnings == ()
 
 
-def test_optional_parameter_cannot_be_omitted_but_its_required_child_can() -> None:
+def test_optional_parameter_child() -> None:
     endpoint = EndpointSpec(
         "GET",
         "/",
@@ -281,7 +275,7 @@ def test_optional_parameter_cannot_be_omitted_but_its_required_child_can() -> No
     assert cases[0].request.parameters[0].value == {}
 
 
-def test_mutations_do_not_change_the_base_request_or_parser_models() -> None:
+def test_base_unchanged() -> None:
     enum_value: JSONValue = {"rows": [{"id": 2}]}
     shared = SchemaSpec(
         schema_type="object",
@@ -317,7 +311,7 @@ def test_mutations_do_not_change_the_base_request_or_parser_models() -> None:
     assert generator.build_base(endpoint) == base
 
 
-def test_prebuilt_base_is_reused_instead_of_being_built_again(
+def test_prebuilt_base(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     endpoint = _body(SchemaSpec(schema_type="integer", minimum=2, maximum=4), required=True)
@@ -332,7 +326,7 @@ def test_prebuilt_base_is_reused_instead_of_being_built_again(
     assert list(generator.generate(endpoint, base=base)) == expected
 
 
-def test_generation_is_lazy_and_zero_limit_does_not_inspect_the_schema() -> None:
+def test_lazy_generation() -> None:
     endpoint = _body(SchemaSpec(pattern=".*"))
     iterator = RequestGenerator().generate(endpoint)
     assert isinstance(iterator, Iterator)
@@ -342,7 +336,7 @@ def test_generation_is_lazy_and_zero_limit_does_not_inspect_the_schema() -> None
     assert list(RequestGenerator().generate(endpoint, limit=0)) == []
 
 
-def test_limit_does_not_compute_the_next_variant_or_exhaust_its_resources() -> None:
+def test_limit_stops_early() -> None:
     endpoint = _body(SchemaSpec(schema_type="string", max_length=4))
     generator = RequestGenerator(max_string_length=4)
     cases = list(generator.generate(endpoint, limit=1))
@@ -355,7 +349,7 @@ def test_limit_does_not_compute_the_next_variant_or_exhaust_its_resources() -> N
 
 
 @pytest.mark.parametrize("limit", [0, 1, 2, 3, 10, 100])
-def test_limited_generation_is_a_reproducible_prefix(limit: int) -> None:
+def test_limit_gives_prefix(limit: int) -> None:
     endpoint = _body(
         SchemaSpec(schema_type="integer", minimum=2, maximum=4, enum=(2, 3)), required=True
     )
@@ -366,12 +360,12 @@ def test_limited_generation_is_a_reproducible_prefix(limit: int) -> None:
 
 
 @pytest.mark.parametrize("limit", [True, -1, 1.5, None, "2"])
-def test_invalid_variant_limit_is_rejected_immediately(limit: object) -> None:
+def test_invalid_limit(limit: object) -> None:
     with pytest.raises(ValueError, match="limit"):
         RequestGenerator().generate(EndpointSpec("GET", "/"), limit=cast(int, limit))
 
 
-def test_iterators_on_one_generator_have_independent_state() -> None:
+def test_independent_iterators() -> None:
     endpoint = _body(SchemaSpec(schema_type="string", min_length=2, max_length=4))
     generator = RequestGenerator()
     first, second = generator.generate(endpoint), generator.generate(endpoint)
@@ -383,7 +377,7 @@ def test_iterators_on_one_generator_have_independent_state() -> None:
     assert list(first) == list(second) == []
 
 
-def test_absent_optional_inputs_and_empty_endpoints_have_no_mutations() -> None:
+def test_no_mutations() -> None:
     impossible = SchemaSpec(schema_type="integer", enum=("abc",))
     endpoint = EndpointSpec(
         "POST",
@@ -395,7 +389,7 @@ def test_absent_optional_inputs_and_empty_endpoints_have_no_mutations() -> None:
     assert list(RequestGenerator().generate(EndpointSpec("GET", "/"))) == []
 
 
-def test_required_null_body_can_be_omitted_or_replaced_with_another_type() -> None:
+def test_required_null_body() -> None:
     cases = list(RequestGenerator().generate(_body(SchemaSpec(schema_type="null"), required=True)))
     assert [case.kind for case in cases] == ["missing_required", "wrong_type"]
     assert cases[0].request.has_body is False
@@ -406,7 +400,7 @@ def test_required_null_body_can_be_omitted_or_replaced_with_another_type() -> No
 @pytest.mark.parametrize(
     "kind", ["string", "integer", "number", "boolean", "null", "object", "array"]
 )
-def test_zero_string_budget_still_allows_empty_strings_and_other_json_types(
+def test_zero_string_length(
     kind: SchemaType,
 ) -> None:
     generator = RequestGenerator(max_string_length=0)
@@ -420,7 +414,7 @@ def test_zero_string_budget_still_allows_empty_strings_and_other_json_types(
         assert cases[0].request.body == ""
 
 
-def test_budget_covers_comparisons_and_copies_across_the_whole_iteration() -> None:
+def test_budget_covers_iteration() -> None:
     generator = RequestGenerator(max_nodes=100)
     endpoint = _body(SchemaSpec(schema_type="integer", enum=tuple(range(20))))
     iterator = generator.generate(endpoint)
@@ -430,7 +424,7 @@ def test_budget_covers_comparisons_and_copies_across_the_whole_iteration() -> No
     assert list(generator.generate(EndpointSpec("GET", "/"))) == []
 
 
-def test_default_limit_caps_a_large_schema_without_building_a_list_of_variants() -> None:
+def test_default_limit() -> None:
     endpoint = _body(
         SchemaSpec(
             schema_type="object",
@@ -442,7 +436,7 @@ def test_default_limit_caps_a_large_schema_without_building_a_list_of_variants()
     assert cases[-1].path == ("98",)
 
 
-def test_wide_body_does_not_exhaust_the_generation_budget() -> None:
+def test_wide_body() -> None:
     properties = {f"p{index}": SchemaSpec(schema_type="integer") for index in range(1000)}
     endpoint = _body(SchemaSpec(schema_type="object", properties=properties))
     assert len(list(RequestGenerator().generate(endpoint, limit=5000))) == 1001

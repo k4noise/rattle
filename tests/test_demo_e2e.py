@@ -1,5 +1,3 @@
-"""Оба приложения работают через реальные TCP/HTTP на loopback, без MockTransport."""
-
 import multiprocessing
 import socket
 import subprocess
@@ -34,8 +32,6 @@ def _no_external_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _serve(application: str, listener: socket.socket, ready: Connection) -> None:
-    """Отдельный процесс позволяет ограничить даже аварийное завершение теста."""
-
     class Server(uvicorn.Server):
         async def startup(self, sockets: list[socket.socket] | None = None) -> None:
             await super().startup(sockets=sockets)
@@ -135,7 +131,7 @@ def replay(client: httpx.Client, view: RequestView) -> httpx.Response:
     return client.send(request)
 
 
-def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() -> None:
+def test_demo_end_to_end() -> None:
     with (
         live_server("rattle.demo:app") as target,
         live_server("rattle.api:app") as control,
@@ -213,7 +209,7 @@ def test_demo_pipeline_over_real_http_groups_reduces_and_replays_the_same_bug() 
         assert client.get(location).status_code == 404
 
 
-def test_an_ordinary_422_is_not_recorded_as_a_crash_over_real_http() -> None:
+def test_422_is_not_crash() -> None:
     with (
         live_server("rattle.demo:app") as target,
         live_server("rattle.api:app") as control,
@@ -248,7 +244,7 @@ def test_an_ordinary_422_is_not_recorded_as_a_crash_over_real_http() -> None:
         assert client.delete(location).status_code == 204
 
 
-def test_servers_and_reserved_ports_are_released_when_the_test_body_fails() -> None:
+def test_servers_released_on_failure() -> None:
     pids = {child.pid for child in multiprocessing.active_children()}
     urls: list[str] = []
     with pytest.raises(RuntimeError, match="intentional test failure"):
@@ -264,7 +260,7 @@ def test_servers_and_reserved_ports_are_released_when_the_test_body_fails() -> N
             listener.bind(("127.0.0.1", port))
 
 
-def test_failed_server_startup_is_reported_and_the_process_is_joined() -> None:
+def test_failed_server_startup() -> None:
     pids = {child.pid for child in multiprocessing.active_children()}
     with pytest.raises(RuntimeError, match="Startup failed"):
         with live_server("rattle._does_not_exist:app"):

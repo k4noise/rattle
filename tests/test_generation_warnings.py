@@ -22,7 +22,7 @@ def _body(schema: SchemaSpec, *, required: bool = True) -> EndpointSpec:
     )
 
 
-def test_impossible_optional_parameter_and_body_return_explicit_warnings() -> None:
+def test_omission_warnings() -> None:
     endpoint = EndpointSpec(
         "POST",
         "/items",
@@ -40,7 +40,7 @@ def test_impossible_optional_parameter_and_body_return_explicit_warnings() -> No
 
 
 @pytest.mark.parametrize("location", ["query", "header", "cookie"])
-def test_optional_parameter_warning_has_its_location_and_original_name(
+def test_warning_location(
     location: ParamLocation,
 ) -> None:
     endpoint = EndpointSpec("GET", "/", (ParameterSpec("X-Name", location, False, _impossible()),))
@@ -53,7 +53,7 @@ def test_optional_parameter_warning_has_its_location_and_original_name(
     assert warning.message
 
 
-def test_required_impossible_values_still_raise_instead_of_becoming_warnings() -> None:
+def test_required_still_fails() -> None:
     generator = RequestGenerator()
     with pytest.raises(NoExampleError):
         generator.build_base(_body(_impossible()))
@@ -73,7 +73,7 @@ def test_required_impossible_values_still_raise_instead_of_becoming_warnings() -
         )
 
 
-def test_nested_object_and_array_omissions_have_unambiguous_paths() -> None:
+def test_nested_warning_paths() -> None:
     leaf = SchemaSpec(schema_type="object", properties={"a/b~": _impossible()})
     schema = SchemaSpec(
         schema_type="object",
@@ -97,7 +97,7 @@ def test_nested_object_and_array_omissions_have_unambiguous_paths() -> None:
     assert all(warning.kind == "omitted_optional" for warning in request.warnings)
 
 
-def test_empty_array_fallback_reports_why_no_item_was_built() -> None:
+def test_empty_array_warning() -> None:
     request = RequestGenerator().build_base(
         _body(SchemaSpec(schema_type="array", items=_impossible()))
     )
@@ -110,7 +110,7 @@ def test_empty_array_fallback_reports_why_no_item_was_built() -> None:
 
 
 @pytest.mark.parametrize("kind", ["any", "object"])
-def test_warnings_from_an_unselected_object_candidate_do_not_leak_into_null(
+def test_object_warnings_not_leaked(
     kind: SchemaType,
 ) -> None:
     schema = SchemaSpec(
@@ -124,7 +124,7 @@ def test_warnings_from_an_unselected_object_candidate_do_not_leak_into_null(
     assert request.warnings == ()
 
 
-def test_warnings_from_an_impossible_array_item_do_not_leak_into_the_empty_array() -> None:
+def test_item_warnings_not_leaked() -> None:
     item = SchemaSpec(
         schema_type="object",
         required_fields=frozenset({"required"}),
@@ -139,7 +139,7 @@ def test_warnings_from_an_impossible_array_item_do_not_leak_into_the_empty_array
 
 
 @pytest.mark.parametrize("target", ["parameter", "body"])
-def test_omitting_an_impossible_optional_root_reports_only_that_root(target: str) -> None:
+def test_only_root_warning(target: str) -> None:
     schema = SchemaSpec(
         schema_type="object",
         required_fields=frozenset({"required"}),
@@ -162,7 +162,7 @@ def test_omitting_an_impossible_optional_root_reports_only_that_root(target: str
     )
 
 
-def test_warning_order_is_stable_and_issues_do_not_repeat_for_later_roots() -> None:
+def test_warning_order() -> None:
     schema = SchemaSpec(schema_type="object", properties={"z": _impossible(), "a": _impossible()})
     endpoint = EndpointSpec(
         "POST",
@@ -179,7 +179,7 @@ def test_warning_order_is_stable_and_issues_do_not_repeat_for_later_roots() -> N
         assert [warning.path for warning in generator.build_base(endpoint).warnings] == expected
 
 
-def test_mutations_preserve_base_diagnostics_without_warning_for_intentional_omissions() -> None:
+def test_mutations_keep_warnings() -> None:
     schema = SchemaSpec(
         schema_type="object",
         required_fields=frozenset({"id"}),
@@ -199,21 +199,21 @@ def test_mutations_preserve_base_diagnostics_without_warning_for_intentional_omi
     assert generator.build_base(_body(SchemaSpec())).warnings == ()
 
 
-def test_diagnostics_are_available_on_base_even_when_no_mutations_exist() -> None:
+def test_warnings_without_mutations() -> None:
     endpoint = EndpointSpec("GET", "/", (ParameterSpec("q", "query", False, _impossible()),))
     generator = RequestGenerator()
     assert list(generator.generate(endpoint)) == []
     assert len(generator.build_base(endpoint).warnings) == 1
 
 
-def test_a_suitable_enum_value_does_not_produce_omission_warnings() -> None:
+def test_enum_without_warnings() -> None:
     schema = SchemaSpec(schema_type="object", enum=({},), properties={"optional": _impossible()})
     request = RequestGenerator().build_base(_body(schema))
     assert request.body == {}
     assert request.warnings == ()
 
 
-def test_normal_empty_arrays_and_absent_undefined_bodies_do_not_warn() -> None:
+def test_no_false_warnings() -> None:
     generator = RequestGenerator()
     for endpoint in [EndpointSpec("GET", "/"), _body(SchemaSpec(schema_type="array"))]:
         assert generator.build_base(endpoint).warnings == ()
@@ -226,8 +226,6 @@ def test_normal_empty_arrays_and_absent_undefined_bodies_do_not_warn() -> None:
         (SchemaSpec(schema_type="string", min_length=3), GenerationLimitError),
     ],
 )
-def test_unsupported_and_over_budget_optional_values_are_still_errors(
-    schema: SchemaSpec, error: type[Exception]
-) -> None:
+def test_optional_errors_not_warnings(schema: SchemaSpec, error: type[Exception]) -> None:
     with pytest.raises(error):
         RequestGenerator(max_string_length=1).build_base(_body(schema, required=False))

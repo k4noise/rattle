@@ -16,7 +16,14 @@ def request_key(data: RequestData) -> str:
             data.method,
             data.path,
             [
-                [param.name, param.location, param.style, param.explode, param.allow_reserved, param.value]
+                [
+                    param.name,
+                    param.location,
+                    param.style,
+                    param.explode,
+                    param.allow_reserved,
+                    param.value,
+                ]
                 for param in data.parameters
             ],
             data.has_body,
@@ -106,9 +113,10 @@ def reductions(data: RequestData) -> Iterator[Reduction]:
         yield Reduction(
             "remove_parameters",
             replace(
-                data, parameters=tuple(
+                data,
+                parameters=tuple(
                     param for i, param in enumerate(data.parameters) if i not in removed
-                )
+                ),
             ),
         )
     if data.has_body:

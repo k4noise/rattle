@@ -71,16 +71,14 @@ def _spec_with_body(schema: object, *, schemas: dict[str, object] | None = None)
         ),
     ],
 )
-def test_bad_or_unsupported_schemas_are_not_silently_weakened(
-    parser: OpenAPIParser, schema: object, message: str
-) -> None:
+def test_unsupported_schemas(parser: OpenAPIParser, schema: object, message: str) -> None:
     raw = _spec_with_body(schema, schemas={"Name": {"type": "string"}})
 
     with pytest.raises(InvalidOpenAPISpecError, match=message):
         parser.parse(raw)
 
 
-def test_large_integer_bounds_keep_their_precision(parser: OpenAPIParser) -> None:
+def test_large_integer_bounds(parser: OpenAPIParser) -> None:
     bound = 2**100 + 1
     result = parser.parse(_spec_with_body({"type": "integer", "minimum": bound}))
     body = result.endpoints[0].request_body
@@ -90,19 +88,7 @@ def test_large_integer_bounds_keep_their_precision(parser: OpenAPIParser) -> Non
     assert body.schema.minimum == bound
 
 
-def test_recovery_after_a_reference_resolution_error(parser: OpenAPIParser) -> None:
-    reference = {"$ref": "#/components/schemas/Payload"}
-    with pytest.raises(InvalidOpenAPISpecError, match="Не найдена ссылка"):
-        parser.parse(_spec_with_body(reference))
-
-    result = parser.parse(_spec_with_body(reference, schemas={"Payload": {"type": "string"}}))
-    body = result.endpoints[0].request_body
-    assert body is not None
-    assert body.schema.schema_type == "string"
-    assert body.schema.is_recursive is False
-
-
-def test_mutually_recursive_schemas_are_cut_at_the_current_branch(parser: OpenAPIParser) -> None:
+def test_mutual_recursion(parser: OpenAPIParser) -> None:
     result = parser.parse(
         _spec_with_body(
             {"$ref": "#/components/schemas/A"},
@@ -123,7 +109,7 @@ def test_mutually_recursive_schemas_are_cut_at_the_current_branch(parser: OpenAP
     assert body.schema.properties["b"].properties["a"].is_recursive is True
 
 
-def test_yaml_alias_cycle_is_a_spec_error_not_a_recursion_error(parser: OpenAPIParser) -> None:
+def test_yaml_alias_cycle(parser: OpenAPIParser) -> None:
     raw = """
 openapi: "3.0.3"
 paths:
@@ -141,7 +127,7 @@ paths:
         parser.parse(raw)
 
 
-def test_reference_expansion_has_a_finite_budget(parser: OpenAPIParser) -> None:
+def test_reference_budget(parser: OpenAPIParser) -> None:
     schemas: dict[str, object] = {"Level0": {"type": "string"}}
     for level in range(1, 16):
         child = {"$ref": f"#/components/schemas/Level{level - 1}"}
@@ -155,7 +141,7 @@ def test_reference_expansion_has_a_finite_budget(parser: OpenAPIParser) -> None:
         parser.parse(raw)
 
 
-def test_header_override_is_case_insensitive(parser: OpenAPIParser) -> None:
+def test_header_override(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {
             "openapi": "3.0.3",
@@ -186,7 +172,7 @@ def test_header_override_is_case_insensitive(parser: OpenAPIParser) -> None:
     assert parameters[0].schema.schema_type == "integer"
 
 
-def test_parameter_required_must_be_boolean(parser: OpenAPIParser) -> None:
+def test_required_is_boolean(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {
             "openapi": "3.0.3",
@@ -201,7 +187,7 @@ def test_parameter_required_must_be_boolean(parser: OpenAPIParser) -> None:
         parser.parse(raw)
 
 
-def test_skipped_methods_and_non_json_bodies_are_reported(parser: OpenAPIParser) -> None:
+def test_skipped_parts_warned(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {
             "openapi": "3.0.3",
@@ -226,7 +212,7 @@ def test_skipped_methods_and_non_json_bodies_are_reported(parser: OpenAPIParser)
     assert any("multipart/form-data" in warning for warning in result.warnings)
 
 
-def test_utf8_bom_and_path_extensions_are_supported(parser: OpenAPIParser) -> None:
+def test_bom_and_extensions(parser: OpenAPIParser) -> None:
     raw = json.dumps({"openapi": "3.0.3", "paths": {"x-comment": "metadata", "/ping": {"get": {}}}})
     result = parser.parse(b"\xef\xbb\xbf" + raw.encode("utf-8"))
 
@@ -234,13 +220,13 @@ def test_utf8_bom_and_path_extensions_are_supported(parser: OpenAPIParser) -> No
 
 
 @pytest.mark.parametrize("version", ["3.broken", "3.0.3-extra", "3.2.0", "2.0"])
-def test_only_the_documented_versions_are_accepted(parser: OpenAPIParser, version: str) -> None:
+def test_versions(parser: OpenAPIParser, version: str) -> None:
     raw = json.dumps({"openapi": version, "paths": {"/ping": {"get": {}}}})
     with pytest.raises(InvalidOpenAPISpecError, match="версии"):
         parser.parse(raw)
 
 
-def test_reserved_header_parameters_are_ignored_with_a_warning(parser: OpenAPIParser) -> None:
+def test_reserved_headers(parser: OpenAPIParser) -> None:
     raw = json.dumps(
         {
             "openapi": "3.0.3",
@@ -262,17 +248,7 @@ def test_reserved_header_parameters_are_ignored_with_a_warning(parser: OpenAPIPa
     assert len(result.warnings) == 3
 
 
-def test_warnings_do_not_leak_between_documents(parser: OpenAPIParser) -> None:
-    first = parser.parse(
-        json.dumps({"openapi": "3.0.3", "paths": {"/ping": {"head": {}, "get": {}}}})
-    )
-    second = parser.parse(_spec_with_body({"type": "string"}))
-
-    assert len(first.warnings) == 1
-    assert second.warnings == ()
-
-
-def test_unreadable_numeric_literal_is_a_spec_error(parser: OpenAPIParser) -> None:
+def test_unreadable_number(parser: OpenAPIParser) -> None:
     limit = sys.get_int_max_str_digits()
     if limit == 0:
         pytest.skip("Ограничение числовых литералов в интерпретаторе отключено")

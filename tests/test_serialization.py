@@ -24,7 +24,7 @@ from rattle.serialization import RequestSerializer
         ),
     ],
 )
-def test_supported_style_matrix(
+def test_styles(
     location: ParamLocation, explode: bool, value: JSONValue, simple: str, form: str
 ) -> None:
     parameter = RequestParameter(
@@ -52,7 +52,7 @@ def test_supported_style_matrix(
     ("value", "encoded"),
     [(True, "true"), (False, "false"), (1.0, "1.0"), ("", ""), (2**100, str(2**100))],
 )
-def test_scalar_values_are_not_python_repr(value: JSONValue, encoded: str) -> None:
+def test_scalars(value: JSONValue, encoded: str) -> None:
     request = RequestData("GET", "/", (RequestParameter("q", "query", value, "form", True),))
     assert (
         RequestSerializer("http://api.example.test")
@@ -61,7 +61,7 @@ def test_scalar_values_are_not_python_repr(value: JSONValue, encoded: str) -> No
     )
 
 
-def test_delimiters_in_components_are_encoded_but_style_delimiters_are_not() -> None:
+def test_delimiters() -> None:
     request = RequestData(
         "GET",
         "/{id}",
@@ -79,7 +79,7 @@ def test_delimiters_in_components_are_encoded_but_style_delimiters_are_not() -> 
     assert result.headers == (("Cookie", "session=a%3B%20b%3Dc"),)
 
 
-def test_query_object_property_names_and_parameter_names_keep_encoding_and_order() -> None:
+def test_query_names() -> None:
     request = RequestData(
         "GET",
         "/",
@@ -95,7 +95,7 @@ def test_query_object_property_names_and_parameter_names_keep_encoding_and_order
     )
 
 
-def test_allow_reserved_is_used_for_query_values_only() -> None:
+def test_allow_reserved() -> None:
     request = RequestData(
         "GET",
         "/",
@@ -107,7 +107,7 @@ def test_allow_reserved_is_used_for_query_values_only() -> None:
 
 
 @pytest.mark.parametrize("id_value", [".", ".."])
-def test_path_dot_values_are_not_silently_normalized_to_another_endpoint(id_value: str) -> None:
+def test_dot_path_values(id_value: str) -> None:
     request = RequestData(
         "GET", "/items/{id}", (RequestParameter("id", "path", id_value, "simple", False),)
     )
@@ -116,7 +116,7 @@ def test_path_dot_values_are_not_silently_normalized_to_another_endpoint(id_valu
     assert httpx.URL(result.url).raw_path.endswith(("/items/" + "%2E" * len(id_value)).encode())
 
 
-def test_absent_and_null_bodies_have_different_content_and_content_type() -> None:
+def test_absent_and_null_body() -> None:
     serializer = RequestSerializer("https://api.example.test")
     absent = serializer.serialize(RequestData("POST", "/"))
     null = serializer.serialize(RequestData("POST", "/", has_body=True))
@@ -124,7 +124,7 @@ def test_absent_and_null_bodies_have_different_content_and_content_type() -> Non
     assert null.content == b"null" and null.headers == (("Content-Type", "application/json"),)
 
 
-def test_json_is_snapshotted_without_modifying_the_case_or_sharing_mutable_values() -> None:
+def test_json_snapshot() -> None:
     body: dict[str, JSONValue] = {"items": [True, 1, None, "я"]}
     data = RequestData(
         "POST",
@@ -144,9 +144,7 @@ def test_json_is_snapshotted_without_modifying_the_case_or_sharing_mutable_value
 
 @pytest.mark.parametrize("value", [None, [None], {"x": None}, [[1]], {"x": [1]}])
 @pytest.mark.parametrize("location", ["path", "query", "header", "cookie"])
-def test_null_and_nested_parameter_values_are_explicitly_unsendable(
-    value: JSONValue, location: ParamLocation
-) -> None:
+def test_unsendable_values(value: JSONValue, location: ParamLocation) -> None:
     request = RequestData(
         "GET",
         "/{q}" if location == "path" else "/",
@@ -162,9 +160,7 @@ def test_null_and_nested_parameter_values_are_explicitly_unsendable(
 
 @pytest.mark.parametrize("value", [[], {}])
 @pytest.mark.parametrize("location", ["query", "cookie"])
-def test_empty_exploded_collections_do_not_silently_disappear(
-    value: JSONValue, location: ParamLocation
-) -> None:
+def test_empty_collections(value: JSONValue, location: ParamLocation) -> None:
     request = RequestData("GET", "/", (RequestParameter("q", location, value, "form", True),))
     with pytest.raises(UnsendableRequestError):
         RequestSerializer("https://api.example.test").serialize(request)
@@ -184,7 +180,7 @@ def test_empty_exploded_collections_do_not_silently_disappear(
         RequestData("GET", "/{id", (RequestParameter("id", "path", 1, "simple", False),)),
     ],
 )
-def test_unrepresentable_request_models_fail_before_io(data: RequestData) -> None:
+def test_bad_request_models(data: RequestData) -> None:
     with pytest.raises(UnsendableRequestError):
         RequestSerializer("https://api.example.test").serialize(data)
 
@@ -218,7 +214,7 @@ def test_unrepresentable_request_models_fail_before_io(data: RequestData) -> Non
         ),
     ],
 )
-def test_parameters_that_cannot_be_sent_safely_are_serialization_errors(
+def test_unsafe_parameters(
     parameter: RequestParameter,
 ) -> None:
     with pytest.raises(RequestSerializationError):
@@ -227,7 +223,7 @@ def test_parameters_that_cannot_be_sent_safely_are_serialization_errors(
         )
 
 
-def test_latin1_header_values_and_cookie_conflicts_are_handled_explicitly() -> None:
+def test_latin1_and_cookies() -> None:
     parameter = RequestParameter("X-Test", "header", "café", "simple", False)
     result = RequestSerializer("https://api.example.test").serialize(
         RequestData("GET", "/", (parameter,))
@@ -247,7 +243,7 @@ def test_latin1_header_values_and_cookie_conflicts_are_handled_explicitly() -> N
 
 
 @pytest.mark.parametrize("path", ["/a?b", "/a#b", "/bad%XX", "/a/../b"])
-def test_literal_paths_are_not_silently_reinterpreted(path: str) -> None:
+def test_literal_paths(path: str) -> None:
     with pytest.raises(RequestSerializationError):
         RequestSerializer("https://api.example.test").serialize(RequestData("GET", path))
 
@@ -264,26 +260,26 @@ def test_literal_paths_are_not_silently_reinterpreted(path: str) -> None:
         "http://api.example.test:bad",
     ],
 )
-def test_bad_base_urls_are_configuration_errors(base_url: str) -> None:
+def test_bad_base_urls(base_url: str) -> None:
     with pytest.raises(ValueError):
         RequestSerializer(base_url)
 
 
 @pytest.mark.parametrize("body", [float("nan"), float("inf"), b"bytes"])
-def test_non_json_values_are_not_silently_converted(body: object) -> None:
+def test_non_json_values(body: object) -> None:
     with pytest.raises(RequestSerializationError):
         RequestSerializer("https://api.example.test").serialize(
             RequestData("POST", "/", body=cast(JSONValue, body), has_body=True)
         )
 
 
-def test_oversized_body_is_a_serialization_error() -> None:
+def test_body_too_large() -> None:
     serializer = RequestSerializer("https://api.example.test", max_request_bytes=100)
     with pytest.raises(RequestSerializationError, match="размер"):
         serializer.serialize(RequestData("POST", "/", body="x" * 1000, has_body=True))
 
 
-def test_cyclic_body_is_a_serialization_error() -> None:
+def test_cyclic_body() -> None:
     body: list[JSONValue] = []
     body.append(body)
     serializer = RequestSerializer("https://api.example.test")
@@ -292,25 +288,25 @@ def test_cyclic_body_is_a_serialization_error() -> None:
 
 
 @pytest.mark.parametrize("suffix", ["/a/../base", "/bad%XX", "/a\\b", ":0", ":65536"])
-def test_base_url_does_not_silently_normalize_to_another_target(suffix: str) -> None:
+def test_base_url_kept(suffix: str) -> None:
     with pytest.raises(ValueError):
         RequestSerializer("https://api.example.test" + suffix)
 
 
 @pytest.mark.parametrize("prefix", ["", "/", "/api", "/api/", "/api//"])
-def test_joining_keeps_the_base_path_prefix_and_endpoint_trailing_slash(prefix: str) -> None:
+def test_url_joining(prefix: str) -> None:
     url = RequestSerializer("https://api.example.test" + prefix).serialize(
         RequestData("GET", "/items/")
     )
     assert url.url == "https://api.example.test" + prefix.removesuffix("/") + "/items/"
 
 
-def test_missing_path_error_identifies_the_missing_value() -> None:
+def test_missing_path_value() -> None:
     with pytest.raises(UnsendableRequestError, match="path-параметра: id"):
         RequestSerializer("https://api.example.test").serialize(RequestData("GET", "/items/{id}"))
 
 
-def test_dictionary_keys_and_empty_strings_are_not_omitted() -> None:
+def test_keys_and_empty_strings() -> None:
     parameters = (
         RequestParameter("q", "query", {"empty": "", "a/b": "c,d"}, "form", False),
         RequestParameter("session", "cookie", "", "form", True),

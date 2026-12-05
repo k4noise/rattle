@@ -27,7 +27,7 @@ def _parse_parameter(
         ("header", "simple", False),
     ],
 )
-def test_parameter_serialization_defaults_are_normalized(
+def test_style_defaults(
     parser: OpenAPIParser, location: ParamLocation, style: str, explode: bool, explicit: bool
 ) -> None:
     settings: dict[str, object] = {"style": style, "explode": explode} if explicit else {}
@@ -40,13 +40,11 @@ def test_parameter_serialization_defaults_are_normalized(
 
 @pytest.mark.parametrize("location", ["path", "query", "header", "cookie"])
 @pytest.mark.parametrize("explode", [False, True])
-def test_supported_explode_settings_are_not_lost(
-    parser: OpenAPIParser, location: ParamLocation, explode: bool
-) -> None:
+def test_explode_kept(parser: OpenAPIParser, location: ParamLocation, explode: bool) -> None:
     assert _parse_parameter(parser, location, {"explode": explode}).explode is explode
 
 
-def test_allow_reserved_is_preserved_for_query_parameters(parser: OpenAPIParser) -> None:
+def test_allow_reserved_kept(parser: OpenAPIParser) -> None:
     parameter = _parse_parameter(parser, "query", {"allowReserved": True})
     assert parameter.allow_reserved is True
 
@@ -69,7 +67,7 @@ def test_allow_reserved_is_preserved_for_query_parameters(parser: OpenAPIParser)
         ("query", {"style": ""}, "style"),
     ],
 )
-def test_unsupported_serialization_settings_are_explicit_errors(
+def test_unsupported_settings(
     parser: OpenAPIParser, location: ParamLocation, settings: dict[str, object], message: str
 ) -> None:
     with pytest.raises(InvalidOpenAPISpecError, match=message):
@@ -87,14 +85,12 @@ def test_unsupported_serialization_settings_are_explicit_errors(
         {"allowEmptyValue": "false"},
     ],
 )
-def test_bad_or_unsupported_serialization_flags_are_rejected(
-    parser: OpenAPIParser, settings: dict[str, object]
-) -> None:
+def test_bad_flags(parser: OpenAPIParser, settings: dict[str, object]) -> None:
     with pytest.raises(InvalidOpenAPISpecError):
         _parse_parameter(parser, "query", settings)
 
 
-def test_explicit_false_flags_keep_default_behavior(parser: OpenAPIParser) -> None:
+def test_false_flags(parser: OpenAPIParser) -> None:
     parameter = _parse_parameter(
         parser, "header", {"allowReserved": False, "allowEmptyValue": False}
     )
@@ -102,7 +98,7 @@ def test_explicit_false_flags_keep_default_behavior(parser: OpenAPIParser) -> No
     assert parameter.style == "simple"
 
 
-def test_operation_override_uses_its_own_serialization_defaults(parser: OpenAPIParser) -> None:
+def test_override_defaults(parser: OpenAPIParser) -> None:
     inherited = {"name": "q", "in": "query", "explode": False, "allowReserved": True}
     override = {"name": "q", "in": "query"}
     raw = json.dumps(

@@ -1,5 +1,4 @@
 import json
-import socket
 from base64 import b64decode
 from dataclasses import replace
 from pathlib import Path
@@ -27,18 +26,12 @@ from rattle.job_models import (
 from rattle.openapi import OpenAPIParser
 from rattle.requests import MutationCase, RequestData
 
+pytestmark = pytest.mark.usefixtures("no_network")
+
 SPEC = "openapi: 3.0.3\npaths: {/items: {get: {}}}"
 
 
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Job input validation must not perform network I/O")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
-
-
-def test_job_input_validation_preserves_raw_spec_and_has_bounded_defaults() -> None:
+def test_job_defaults() -> None:
     spec = '{"openapi":"3.0.3","paths":{},"paths":{}}'
     data = JobCreate(
         spec=spec,
@@ -75,7 +68,7 @@ def test_job_input_validation_preserves_raw_spec_and_has_bounded_defaults() -> N
         {"unknown": 1},
     ],
 )
-def test_invalid_job_options_are_not_silently_coerced(options: dict[str, object]) -> None:
+def test_invalid_options(options: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         JobOptions.model_validate(options)
 
@@ -99,12 +92,12 @@ def test_invalid_job_options_are_not_silently_coerced(options: dict[str, object]
         {"extra": 1},
     ],
 )
-def test_invalid_submission_data(changes: dict[str, object]) -> None:
+def test_invalid_submission(changes: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         JobCreate.model_validate({"spec": SPEC, "base_url": "http://api.test", **changes})
 
 
-def test_sender_views_use_base64_not_lossy_utf8_and_keep_error_eof_and_availability() -> None:
+def test_result_view() -> None:
     case = MutationCase(
         RequestData("POST", "/items", body={"x": 1}, has_body=True), "wrong_type", "body", ("x",)
     )
@@ -136,7 +129,7 @@ def test_sender_views_use_base64_not_lossy_utf8_and_keep_error_eof_and_availabil
     assert len(long_error.error.message) == 4096
 
 
-def test_absent_null_and_empty_bytes_remain_distinct_in_json() -> None:
+def test_absent_null_and_empty_bytes() -> None:
     original = SerializedRequest("POST", "http://api.test/")
     views = [
         RequestView.from_request(replace(original, content=body)) for body in (None, b"null", b"")
@@ -144,7 +137,7 @@ def test_absent_null_and_empty_bytes_remain_distinct_in_json() -> None:
     assert [view.content_base64 for view in views] == [None, "bnVsbA==", ""]
 
 
-def test_readme_payload_and_swagger_example_are_the_same_valid_job() -> None:
+def test_example_job() -> None:
     example = json.loads((Path(__file__).resolve().parents[1] / "examples/job.json").read_text())
     assert JobCreate.model_json_schema()["examples"][0] == example
     job = JobCreate.model_validate(example)
@@ -152,7 +145,7 @@ def test_readme_payload_and_swagger_example_are_the_same_valid_job() -> None:
     assert job.availability_url is None
 
 
-def test_group_views_have_explicit_occurrence_semantics_and_json_roundtrip() -> None:
+def test_group_view() -> None:
     original = SendResultView.from_result(
         SendResult(
             MutationCase(RequestData("GET", "/items"), "wrong_type", "query", ("q",)),

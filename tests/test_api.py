@@ -1,10 +1,8 @@
 import asyncio
 import json
-import socket
 from base64 import b64decode
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from threading import Event, Thread
 
 import httpcore
@@ -12,65 +10,17 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
+from support import SPEC, api, payload
 
 from rattle._api_body import JobBodyLimitMiddleware
 from rattle._http_transport import EOFTrackingTransport, SocketOption
 from rattle.api import create_app
-from rattle.job_models import MAX_BODY_BYTES
 from rattle.jobs import JobManager
 
-SPEC = """openapi: 3.0.3
-paths:
-  /items:
-    get:
-      parameters:
-        - {name: q, in: query, required: true, schema: {type: integer, minimum: 1}}
-"""
+pytestmark = pytest.mark.usefixtures("no_network")
 
 
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("REST tests must not connect to external services")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
-
-
-class TrackedTransport(httpx.MockTransport):
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
-        super().close()
-
-
-def payload(**options: object) -> dict[str, object]:
-    return {"spec": SPEC, "base_url": "http://api.test", "options": options}
-
-
-@contextmanager
-def api(
-    handler: Callable[[httpx.Request], httpx.Response] | None = None,
-    *,
-    max_jobs: int = 8,
-    max_body_bytes: int = MAX_BODY_BYTES,
-) -> Iterator[tuple[TestClient, JobManager, list[TrackedTransport]]]:
-    transports: list[TrackedTransport] = []
-
-    def factory() -> TrackedTransport:
-        transport = TrackedTransport(handler or (lambda request: httpx.Response(200)))
-        transports.append(transport)
-        return transport
-
-    manager = JobManager(max_jobs=max_jobs, transport_factory=factory)
-    with TestClient(
-        create_app(manager_factory=lambda: manager, max_body_bytes=max_body_bytes)
-    ) as client:
-        yield client, manager, transports
-    assert all(transport.closed for transport in transports)
-
-
-def test_submit_get_crashes_and_delete_with_lifespan_and_relative_location() -> None:
+def test_job_lifecycle() -> None:
     with api() as (client, manager, transports):
         response = client.post("/jobs", json=payload(max_cases=1))
         assert response.status_code == 202
@@ -95,7 +45,7 @@ def test_submit_get_crashes_and_delete_with_lifespan_and_relative_location() -> 
         assert client.delete(f"/jobs/{job_id}").status_code == 404
 
 
-def test_empty_generation_exposes_base_warning_through_job_status() -> None:
+def test_base_warning_in_status() -> None:
     spec = SPEC.replace("required: true", "required: false").replace(
         "type: integer, minimum: 1", "type: integer, enum: [abc]"
     )
@@ -119,7 +69,7 @@ def test_empty_generation_exposes_base_warning_through_job_status() -> None:
         assert "enum" in result["warnings"][0]
 
 
-def test_factory_has_no_worker_until_lifespan_and_is_unavailable_outside_it() -> None:
+def test_manager_only_inside_lifespan() -> None:
     created: list[JobManager] = []
 
     def factory() -> JobManager:
@@ -138,7 +88,7 @@ def test_factory_has_no_worker_until_lifespan_and_is_unavailable_outside_it() ->
     assert client.get("/jobs/missing").status_code == 503
 
 
-def test_schema_and_swagger_document_the_real_request_limits_and_routes() -> None:
+def test_swagger_limits_and_routes() -> None:
     with api() as (client, _, _):
         assert "SwaggerUIBundle" in client.get("/docs").text
         schema = client.get("/openapi.json").json()
@@ -172,7 +122,7 @@ def test_schema_and_swagger_document_the_real_request_limits_and_routes() -> Non
         {"typo": True},
     ],
 )
-def test_invalid_input_is_rejected_before_job_or_client_creation(
+def test_invalid_input(
     changes: dict[str, object],
 ) -> None:
     with api() as (client, _, transports):
@@ -182,7 +132,7 @@ def test_invalid_input_is_rejected_before_job_or_client_creation(
         assert "input" not in response.json().get("detail", [])
 
 
-def test_validation_errors_do_not_echo_the_spec_or_expose_unserializable_context() -> None:
+def test_validation_error_hides_input() -> None:
     with api() as (client, _, _):
         response = client.post(
             "/jobs",
@@ -205,7 +155,7 @@ def test_validation_errors_do_not_echo_the_spec_or_expose_unserializable_context
 @pytest.mark.parametrize(
     "media", ["", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data"]
 )
-def test_job_submission_requires_json_not_drive_by_form_posts(media: str) -> None:
+def test_requires_json(media: str) -> None:
     with api() as (client, _, transports):
         response = client.post(
             "/jobs", content=json.dumps(payload()), headers={"content-type": media}
@@ -213,7 +163,7 @@ def test_job_submission_requires_json_not_drive_by_form_posts(media: str) -> Non
         assert response.status_code == 415 and not transports
 
 
-def test_json_suffix_media_type_and_charset_are_accepted() -> None:
+def test_json_suffix_and_charset() -> None:
     with api() as (client, manager, _):
         response = client.post(
             "/jobs",
@@ -225,7 +175,7 @@ def test_json_suffix_media_type_and_charset_are_accepted() -> None:
 
 
 @pytest.mark.parametrize("length", [None, "1", "1000000"])
-def test_http_body_size_is_checked_before_parsing_even_with_a_false_length(
+def test_body_size_before_parsing(
     length: str | None,
 ) -> None:
     with api(max_body_bytes=512) as (client, _, transports):
@@ -243,7 +193,7 @@ def test_invalid_content_length(length: str) -> None:
         )
 
 
-def test_streaming_body_limit_stops_before_pydantic_without_reading_the_rest() -> None:
+def test_streaming_body_limit() -> None:
     events = deque(
         [
             {"type": "http.request", "body": b"x" * 6, "more_body": True},
@@ -275,7 +225,7 @@ def test_streaming_body_limit_stops_before_pydantic_without_reading_the_rest() -
     assert sent[0]["status"] == 413 and len(events) == 1
 
 
-def test_delete_running_job_is_nonblocking_and_does_not_free_capacity_before_close() -> None:
+def test_delete_running_job() -> None:
     entered, release = Event(), Event()
     calls: list[httpx.Request] = []
 
@@ -308,7 +258,7 @@ def test_delete_running_job_is_nonblocking_and_does_not_free_capacity_before_clo
             release.set()
 
 
-def test_delete_and_shutdown_wait_for_current_stream_with_per_read_timeout() -> None:
+def test_delete_and_shutdown_wait_for_stream() -> None:
     first_read, second_read, closed = Event(), Event(), Event()
     release_first, release_second = Event(), Event()
     read_timeouts: list[float | None] = []
@@ -380,7 +330,7 @@ def test_delete_and_shutdown_wait_for_current_stream_with_per_read_timeout() -> 
                 closer.join(4)
 
 
-def test_queued_job_deletion_returns_204_without_sending_its_target() -> None:
+def test_delete_queued_job() -> None:
     entered, release = Event(), Event()
     paths: list[str] = []
 
@@ -406,7 +356,7 @@ def test_queued_job_deletion_returns_204_without_sending_its_target() -> None:
             release.set()
 
 
-def test_crash_results_preserve_raw_bytes_and_never_change_path_parameters() -> None:
+def test_crash_keeps_raw_bytes() -> None:
     paths: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -452,7 +402,7 @@ class MemoryBackend(httpcore.NetworkBackend):
         return httpcore.MockStream([self.replies.popleft()])
 
 
-def test_api_pipeline_preserves_real_parser_eof_crashes_and_explicit_probe_evidence() -> None:
+def test_eof_crash_with_probe() -> None:
     backend = MemoryBackend()
     manager = JobManager(transport_factory=lambda: EOFTrackingTransport(network_backend=backend))
     application = create_app(manager_factory=lambda: manager)
@@ -473,7 +423,7 @@ def test_api_pipeline_preserves_real_parser_eof_crashes_and_explicit_probe_evide
         assert not backend.replies
 
 
-def test_invalid_unicode_in_validation_locations_is_reported_as_json_not_a_500() -> None:
+def test_invalid_unicode_in_body() -> None:
     with api() as (client, _, transports):
         body = json.dumps({**payload(), "\ud800": 1})
         response = client.post("/jobs", content=body, headers={"content-type": "application/json"})
@@ -491,13 +441,13 @@ def test_invalid_unicode_in_validation_locations_is_reported_as_json_not_a_500()
     ],
     ids=["path-high", "path-low", "duplicate-key-json", "duplicate-key-yaml"],
 )
-def test_non_utf8_text_in_the_spec_is_a_422_before_background_execution(spec: str) -> None:
+def test_invalid_unicode_in_spec(spec: str) -> None:
     with api() as (client, _, transports):
         response = client.post("/jobs", json={**payload(), "spec": spec})
         assert response.status_code == 422 and not transports
 
 
-def test_api_instances_do_not_share_job_dictionaries() -> None:
+def test_apps_do_not_share_jobs() -> None:
     with api() as (first, manager, _), api() as (second, _, _):
         job_id = first.post("/jobs", json=payload(max_cases=1)).json()["id"]
         manager.wait(job_id)

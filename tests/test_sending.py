@@ -1,5 +1,4 @@
 import gzip
-import socket
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import parse_qsl
@@ -12,20 +11,14 @@ from rattle.models import HttpMethod, JSONValue
 from rattle.requests import MutationCase, RequestData, RequestParameter
 from rattle.sending import HTTPSender
 
+pytestmark = pytest.mark.usefixtures("no_network")
+
 BASE = "https://api.example.test/api"
 PROBE = "https://api.example.test/ready"
 
 
 def _case(data: RequestData | None = None) -> MutationCase:
     return MutationCase(data or RequestData("GET", "/items"), "wrong_type", "query", ("q",))
-
-
-@pytest.fixture(autouse=True)
-def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Tests must not connect to a real server")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
 
 
 class TrackedStream(httpx.SyncByteStream):
@@ -48,7 +41,7 @@ class TrackedStream(httpx.SyncByteStream):
 
 
 @pytest.mark.parametrize("status", [200, 301, 400, 404, 499, 500, 599, 600])
-def test_status_classification_does_not_raise_for_4xx(status: int) -> None:
+def test_status_outcomes(status: int) -> None:
     transport = httpx.MockTransport(lambda request: httpx.Response(status, content=b"body"))
     case = _case()
     with HTTPSender(BASE, transport=transport) as sender:
@@ -62,7 +55,7 @@ def test_status_classification_does_not_raise_for_4xx(status: int) -> None:
     assert result.request is not None and result.request.url == BASE + "/items"
 
 
-def test_absent_and_null_bodies_and_actual_transport_headers_are_recorded() -> None:
+def test_bodies_and_headers() -> None:
     received: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -81,7 +74,7 @@ def test_absent_and_null_bodies_and_actual_transport_headers_are_recorded() -> N
     assert ("Content-Length", "4") in null.request.headers
 
 
-def test_missing_path_and_bad_headers_produce_results_without_any_io_or_probe() -> None:
+def test_unsendable_without_io() -> None:
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -108,7 +101,7 @@ def test_missing_path_and_bad_headers_produce_results_without_any_io_or_probe() 
 
 
 @pytest.mark.parametrize("status", [200, 404, 405, 503])
-def test_only_an_explicit_complete_probe_confirms_an_interrupted_response(status: int) -> None:
+def test_probe_confirms_interruption(status: int) -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -131,7 +124,7 @@ def test_only_an_explicit_complete_probe_confirms_an_interrupted_response(status
     assert calls[1].content == b"" and "content-type" not in calls[1].headers
 
 
-def test_interruption_keeps_partial_response_and_closes_its_stream() -> None:
+def test_partial_response() -> None:
     broken = TrackedStream(httpx.ReadError("interrupted"))
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -150,7 +143,7 @@ def test_interruption_keeps_partial_response_and_closes_its_stream() -> None:
     assert broken.closed is True
 
 
-def test_no_probe_url_means_no_guessed_health_request_or_confirmed_crash() -> None:
+def test_no_probe_url() -> None:
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -176,7 +169,7 @@ def test_no_probe_url_means_no_guessed_health_request_or_confirmed_crash() -> No
         httpx.CloseError,
     ],
 )
-def test_timeouts_and_non_read_failures_are_not_crashes_even_with_a_live_probe(
+def test_timeouts_not_crashes(
     error_type: type[httpx.RequestError],
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
@@ -204,7 +197,7 @@ def test_timeouts_and_non_read_failures_are_not_crashes_even_with_a_live_probe(
         (httpx.CloseError, "network"),
     ],
 )
-def test_known_5xx_is_a_crash_regardless_of_a_later_body_error(
+def test_5xx_with_body_error(
     error_type: type[httpx.RequestError],
     kind: str,
 ) -> None:
@@ -225,7 +218,7 @@ def test_known_5xx_is_a_crash_regardless_of_a_later_body_error(
     assert result.availability is None and calls == 2
 
 
-def test_failed_probe_does_not_turn_interruption_into_crash() -> None:
+def test_failed_probe() -> None:
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -246,7 +239,7 @@ def test_failed_probe_does_not_turn_interruption_into_crash() -> None:
     assert calls == [BASE + "/items", PROBE]
 
 
-def test_success_resets_failure_count_but_unsendable_cases_do_not() -> None:
+def test_failure_count() -> None:
     attempts = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -266,7 +259,7 @@ def test_success_resets_failure_count_but_unsendable_cases_do_not() -> None:
     assert attempts == 4
 
 
-def test_request_and_probe_timeouts_are_independent() -> None:
+def test_separate_timeouts() -> None:
     timeouts: list[dict[str, float | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -289,7 +282,7 @@ def test_request_and_probe_timeouts_are_independent() -> None:
     ]
 
 
-def test_redirects_and_automatic_cookie_state_do_not_change_later_cases(
+def test_no_redirects_or_cookies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://not-a-real-proxy.example.test:9999")
@@ -320,7 +313,7 @@ def test_redirects_and_automatic_cookie_state_do_not_change_later_cases(
 
 
 @pytest.mark.parametrize("status", [200, 500])
-def test_large_response_is_bounded_and_closed_without_discarding_status(status: int) -> None:
+def test_response_limit(status: int) -> None:
     stream = TrackedStream(chunks=(b"abcdef", b"never read"))
     with HTTPSender(
         BASE,
@@ -334,7 +327,7 @@ def test_large_response_is_bounded_and_closed_without_discarding_status(status: 
     assert stream.closed is True and stream.read_chunks == 1
 
 
-def test_probe_requires_a_complete_bounded_response() -> None:
+def test_probe_response_limit() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == PROBE:
             return httpx.Response(200, stream=TrackedStream(chunks=(b"oversized",)))
@@ -350,7 +343,7 @@ def test_probe_requires_a_complete_bounded_response() -> None:
     assert result.availability.error is not None and result.availability.error.kind == "probe_limit"
 
 
-def test_raw_body_is_not_decompressed_and_exact_size_is_complete() -> None:
+def test_raw_body() -> None:
     raw = gzip.compress(b"x" * 10000)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -381,7 +374,7 @@ class ClosingTransport(httpx.MockTransport):
         self.closed = True
 
 
-def test_context_manager_is_required_and_closes_on_normal_and_exceptional_exit() -> None:
+def test_context_manager() -> None:
     transport = ClosingTransport()
     sender = HTTPSender(BASE, transport=transport)
     with pytest.raises(SenderStateError):
@@ -414,13 +407,13 @@ def test_context_manager_is_required_and_closes_on_normal_and_exceptional_exit()
         "https://api.example.test/ready#fragment",
     ],
 )
-def test_probe_url_must_be_explicit_absolute_and_same_origin(availability_url: str) -> None:
+def test_invalid_probe_url(availability_url: str) -> None:
     with pytest.raises(ValueError):
         HTTPSender(BASE, availability_url=availability_url)
 
 
 @pytest.mark.parametrize("error_type", [httpx.LocalProtocolError, httpx.UnsupportedProtocol])
-def test_local_failures_are_serialization_errors_without_a_probe_or_failure_count(
+def test_serialization_errors(
     error_type: type[httpx.RequestError],
 ) -> None:
     calls = 0
@@ -441,7 +434,7 @@ def test_local_failures_are_serialization_errors_without_a_probe_or_failure_coun
     assert calls == 3
 
 
-def test_failed_probe_stream_is_not_a_confirmation_and_both_streams_close() -> None:
+def test_failed_probe_stream() -> None:
     main = TrackedStream(httpx.RemoteProtocolError("main interrupted"))
     probe = TrackedStream(httpx.ReadError("probe interrupted"))
 
@@ -457,7 +450,7 @@ def test_failed_probe_stream_is_not_a_confirmation_and_both_streams_close() -> N
     assert main.closed is probe.closed is True
 
 
-def test_probe_is_independent_of_mutation_data_and_does_not_follow_redirect() -> None:
+def test_probe_request() -> None:
     calls: list[httpx.Request] = []
     probe_url = PROBE + "?check=ready"
 
@@ -485,7 +478,7 @@ def test_probe_is_independent_of_mutation_data_and_does_not_follow_redirect() ->
     assert set(calls[1].headers) == {"host"}
 
 
-def test_context_closes_transport_when_unavailability_exception_leaves_the_block() -> None:
+def test_closed_after_unavailable() -> None:
     class UnreachableTransport(ClosingTransport):
         def handle(self, request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("unreachable")
@@ -498,7 +491,7 @@ def test_context_closes_transport_when_unavailability_exception_leaves_the_block
     assert caught.value.last_result.outcome == "network_error"
 
 
-def test_wire_snapshots_cannot_change_after_the_source_case_is_edited() -> None:
+def test_snapshot_independent() -> None:
     body: dict[str, JSONValue] = {"key": [1]}
     values: list[JSONValue] = ["one", "two"]
     data = RequestData(
@@ -523,7 +516,7 @@ def test_wire_snapshots_cannot_change_after_the_source_case_is_edited() -> None:
     assert later.request.url.endswith("?q=one&q=two&q=third")
 
 
-def test_get_and_delete_may_have_a_body_and_latin1_headers_keep_actual_bytes() -> None:
+def test_get_body_and_latin1() -> None:
     received: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -551,16 +544,16 @@ def test_get_and_delete_may_have_a_body_and_latin1_headers_keep_actual_bytes() -
         PROBE + "%2?F=1",
     ],
 )
-def test_probe_path_is_not_silently_normalized(probe_url: str) -> None:
+def test_probe_path(probe_url: str) -> None:
     with pytest.raises(ValueError):
         HTTPSender(BASE, availability_url=probe_url)
 
 
-def test_default_and_explicit_same_origin_ports_are_equivalent() -> None:
+def test_default_port() -> None:
     HTTPSender(BASE, availability_url="https://api.example.test:443/ready")
 
 
-def test_request_size_limit_includes_headers_added_by_the_http_client() -> None:
+def test_request_size_limit() -> None:
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -584,7 +577,7 @@ def test_request_size_limit_includes_headers_added_by_the_http_client() -> None:
         {"key": "one,two"},
     ],
 )
-def test_ambiguous_reserved_query_is_unsendable_without_sending_or_probing(
+def test_ambiguous_query(
     value: JSONValue,
 ) -> None:
     calls: list[str] = []
@@ -622,7 +615,7 @@ def test_ambiguous_reserved_query_is_unsendable_without_sending_or_probing(
         "response interrupted",
     ],
 )
-def test_remote_protocol_error_before_response_is_not_a_crash_with_a_live_probe(
+def test_protocol_error_before_response(
     message: str,
 ) -> None:
     calls: list[str] = []
@@ -653,18 +646,16 @@ def test_remote_protocol_error_before_response_is_not_a_crash_with_a_live_probe(
     ],
 )
 @pytest.mark.parametrize("status", [200, 400])
-@pytest.mark.parametrize("headers", [{"Transfer-Encoding": "chunked"}, {"Content-Length": "10"}])
-def test_remote_protocol_error_without_transport_eof_evidence_is_ambiguous(
+def test_protocol_error_without_eof(
     message: str,
     status: int,
-    headers: dict[str, str],
 ) -> None:
     broken = TrackedStream(httpx.RemoteProtocolError(message))
 
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == PROBE:
             return httpx.Response(200)
-        return httpx.Response(status, headers=headers, stream=broken)
+        return httpx.Response(status, stream=broken)
 
     with HTTPSender(
         BASE, availability_url=PROBE, max_unavailable=1, transport=httpx.MockTransport(handler)
@@ -680,7 +671,7 @@ def test_remote_protocol_error_without_transport_eof_evidence_is_ambiguous(
     assert broken.closed is True
 
 
-def test_read_error_before_a_valid_response_is_not_proof_of_response_interruption() -> None:
+def test_read_error_before_response() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == PROBE:
             return httpx.Response(200)
@@ -695,7 +686,7 @@ def test_read_error_before_a_valid_response_is_not_proof_of_response_interruptio
 
 
 @pytest.mark.parametrize("chunks", [(), (b"prefix",)])
-def test_read_error_after_response_headers_can_be_confirmed_as_a_crash(
+def test_read_error_after_headers(
     chunks: tuple[bytes, ...],
 ) -> None:
     broken = TrackedStream(httpx.ReadError("connection reset"), chunks=chunks)
@@ -714,7 +705,7 @@ def test_read_error_after_response_headers_can_be_confirmed_as_a_crash(
     assert broken.closed is True
 
 
-def test_local_truncation_and_a_close_error_are_not_an_api_crash() -> None:
+def test_local_errors() -> None:
     class BrokenCloseStream(TrackedStream):
         def close(self) -> None:
             super().close()
@@ -738,7 +729,7 @@ def test_local_truncation_and_a_close_error_are_not_an_api_crash() -> None:
     assert stream.closed is True
 
 
-def test_a_protocol_error_in_the_probe_cannot_confirm_a_main_read_error() -> None:
+def test_probe_protocol_error() -> None:
     broken = TrackedStream(httpx.ReadError("main read interrupted"))
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -770,6 +761,6 @@ def test_a_protocol_error_in_the_probe_cannot_confirm_a_main_read_error() -> Non
         {"max_request_bytes": True},
     ],
 )
-def test_invalid_settings_are_rejected(options: dict[str, Any]) -> None:
+def test_invalid_settings(options: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         HTTPSender(BASE, **options)

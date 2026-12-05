@@ -32,7 +32,7 @@ from rattle.models import JSONValue, SchemaSpec
         (SchemaSpec(schema_type="array", items=SchemaSpec(schema_type="integer", enum=("x",))), []),
     ],
 )
-def test_base_values_satisfy_applicable_constraints(schema: SchemaSpec, expected: object) -> None:
+def test_values_match_schema(schema: SchemaSpec, expected: object) -> None:
     values = SchemaValues(ValueLimits())
     actual = values.build(schema)
     assert type(actual) is type(expected)
@@ -51,12 +51,12 @@ def test_base_values_satisfy_applicable_constraints(schema: SchemaSpec, expected
         SchemaSpec(schema_type="string", nullable=True, enum=(1,)),
     ],
 )
-def test_unsatisfiable_supported_choices_are_explicit_errors(schema: SchemaSpec) -> None:
+def test_unsatisfiable(schema: SchemaSpec) -> None:
     with pytest.raises(NoExampleError):
         SchemaValues(ValueLimits()).build(schema)
 
 
-def test_enum_is_filtered_by_nested_constraints() -> None:
+def test_enum_filtered() -> None:
     first: JSONValue = {"flag": 1}
     second: JSONValue = {"flag": True}
     schema = SchemaSpec(
@@ -69,7 +69,7 @@ def test_enum_is_filtered_by_nested_constraints() -> None:
     assert result["flag"] is True
 
 
-def test_optional_impossible_properties_can_be_absent_but_required_ones_cannot() -> None:
+def test_impossible_properties() -> None:
     child = SchemaSpec(schema_type="integer", enum=("abc",))
     schema = SchemaSpec(schema_type="object", properties={"optional": child})
     assert SchemaValues(ValueLimits()).build(schema) == {}
@@ -85,12 +85,29 @@ def test_optional_impossible_properties_can_be_absent_but_required_ones_cannot()
     "schema",
     [SchemaSpec(pattern=".*"), SchemaSpec(fmt="email"), SchemaSpec(is_recursive=True)],
 )
-def test_unimplemented_features_are_not_silently_ignored(schema: SchemaSpec) -> None:
+def test_unsupported_features(schema: SchemaSpec) -> None:
     with pytest.raises(UnsupportedSchemaError):
         SchemaValues(ValueLimits()).build(schema)
 
 
-def test_manual_schema_cycle_stops_at_the_depth_limit() -> None:
+@pytest.mark.parametrize("value", [{"name": "abc"}, {}])
+def test_unsupported_under_enum(value: JSONValue) -> None:
+    schema = SchemaSpec(
+        schema_type="object",
+        enum=(value,),
+        properties={"name": SchemaSpec(schema_type="string", pattern="^z+$")},
+    )
+    with pytest.raises(UnsupportedSchemaError, match="pattern"):
+        SchemaValues(ValueLimits()).build(schema)
+
+
+@pytest.mark.parametrize("value", ["a" * 100, ["a" * 100], {"a" * 100: 1}, {"x": {"y": "aa"}}])
+def test_enum_string_limit(value: JSONValue) -> None:
+    with pytest.raises(GenerationLimitError, match="длина строки"):
+        SchemaValues(ValueLimits(max_string_length=1)).build(SchemaSpec(enum=(value,)))
+
+
+def test_schema_cycle() -> None:
     schema = SchemaSpec(schema_type="object")
     schema.properties["self"] = schema
     with pytest.raises(GenerationLimitError, match="глубина"):
@@ -115,7 +132,7 @@ def test_manual_schema_cycle_stops_at_the_depth_limit() -> None:
         ),
     ],
 )
-def test_generation_resources_are_bounded(limits: ValueLimits, schema: SchemaSpec) -> None:
+def test_limits(limits: ValueLimits, schema: SchemaSpec) -> None:
     with pytest.raises(GenerationLimitError):
         SchemaValues(limits).build(schema)
 
@@ -124,7 +141,5 @@ def test_generation_resources_are_bounded(limits: ValueLimits, schema: SchemaSpe
     ("left", "right", "expected"),
     [(True, 1, False), (False, 0.0, False), (1, 1.0, True), ({"x": [True]}, {"x": [1]}, False)],
 )
-def test_enum_equality_distinguishes_booleans_from_numbers(
-    left: JSONValue, right: JSONValue, expected: bool
-) -> None:
+def test_enum_equality(left: JSONValue, right: JSONValue, expected: bool) -> None:
     assert SchemaValues(ValueLimits()).equal(left, right) is expected

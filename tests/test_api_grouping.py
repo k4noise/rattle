@@ -1,52 +1,24 @@
 import json
-import socket
 from base64 import b64decode
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from threading import Event
 
 import httpcore
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from support import SPEC, api, payload
 
 from rattle._http_transport import EOFTrackingTransport, SocketOption
 from rattle.api import create_app
 from rattle.jobs import JobManager
 
-SPEC = """openapi: 3.0.3
-paths:
-  /items:
-    get:
-      parameters:
-        - {name: q, in: query, required: true, schema: {type: integer, minimum: 1}}
-"""
-
-
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Grouping API tests must not connect to sockets")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
-
-
-@contextmanager
-def api(
-    handler: Callable[[httpx.Request], httpx.Response],
-) -> Iterator[tuple[TestClient, JobManager]]:
-    manager = JobManager(transport_factory=lambda: httpx.MockTransport(handler))
-    with TestClient(create_app(manager_factory=lambda: manager)) as client:
-        yield client, manager
-
-
-def payload(*, spec: str = SPEC, **options: object) -> dict[str, object]:
-    return {"spec": spec, "base_url": "http://api.test", "options": options}
+pytestmark = pytest.mark.usefixtures("no_network")
 
 
 @pytest.mark.parametrize("minimize", [False, True])
-def test_rest_groups_query_header_cookie_and_body_variants_with_first_snapshots(
+def test_groups_all_locations(
     minimize: bool,
 ) -> None:
     spec = """openapi: 3.0.3
@@ -71,7 +43,7 @@ paths:
         calls.append(request)
         return httpx.Response(500, content=b"\x00\xff" + str(len(calls)).encode())
 
-    with api(handler) as (client, manager):
+    with api(handler) as (client, manager, _):
         submitted = client.post("/jobs", json=payload(spec=spec, max_crashes=2, minimize=minimize))
         assert submitted.status_code == 202
         assert submitted.json()["progress"]["crash_groups"] == 0
@@ -112,7 +84,7 @@ paths:
 
 
 @pytest.mark.parametrize("limit", [2, 3])
-def test_rest_separates_occurrences_and_groups_and_applies_the_right_limit(limit: int) -> None:
+def test_occurrences_and_group_limit(limit: int) -> None:
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -120,7 +92,7 @@ def test_rest_separates_occurrences_and_groups_and_applies_the_right_limit(limit
         calls += 1
         return httpx.Response(500 if calls <= 2 else 503)
 
-    with api(handler) as (client, manager):
+    with api(handler) as (client, manager, _):
         created = client.post("/jobs", json=payload(max_cases=limit, max_crashes=2, minimize=False))
         job_id = created.json()["id"]
         manager.wait(job_id)
@@ -134,7 +106,7 @@ def test_rest_separates_occurrences_and_groups_and_applies_the_right_limit(limit
         assert status["stop_reason"] == ("case_limit" if limit == 2 else "crash_limit")
 
 
-def test_rest_group_identity_uses_actual_path_values_not_the_openapi_template() -> None:
+def test_group_uses_actual_path() -> None:
     spec = SPEC.replace("/items:", "/items/{id}:").replace(
         "parameters:",
         "parameters:\n        - {name: id, in: path, required: true, "
@@ -146,7 +118,7 @@ def test_rest_group_identity_uses_actual_path_values_not_the_openapi_template() 
         paths.add(request.url.raw_path.split(b"?", 1)[0])
         return httpx.Response(500)
 
-    with api(handler) as (client, manager):
+    with api(handler) as (client, manager, _):
         created = client.post("/jobs", json=payload(spec=spec, minimize=False))
         job_id = created.json()["id"]
         done = manager.wait(job_id)
@@ -157,7 +129,7 @@ def test_rest_group_identity_uses_actual_path_values_not_the_openapi_template() 
         assert sum(group["occurrences"] for group in groups["crashes"]) == done.progress.crashes
 
 
-def test_live_rest_group_snapshots_keep_first_minimization_while_duplicate_is_cancelled() -> None:
+def test_cancel_during_duplicate() -> None:
     third, fourth, release_third, release_fourth = Event(), Event(), Event(), Event()
     calls = 0
 
@@ -172,7 +144,7 @@ def test_live_rest_group_snapshots_keep_first_minimization_while_duplicate_is_ca
             assert release_fourth.wait(4)
         return httpx.Response(500, content=str(calls).encode())
 
-    with api(handler) as (client, manager):
+    with api(handler) as (client, manager, _):
         try:
             created = client.post("/jobs", json=payload(max_crashes=2, max_minimization_checks=1))
             job_id = created.json()["id"]
@@ -248,7 +220,7 @@ def wire(status: int, *, partial: bool = False) -> bytes:
     ).encode()
 
 
-def test_real_httpcore_body_interruptions_group_by_kind_and_status_with_explicit_probes() -> None:
+def test_interruptions_grouped() -> None:
     outcomes = [
         (200, "eof"),
         (200, "eof"),
@@ -331,7 +303,7 @@ def test_real_httpcore_body_interruptions_group_by_kind_and_status_with_explicit
 
 
 @pytest.mark.parametrize("failed_probe", [False, True])
-def test_unconfirmed_eof_does_not_join_an_existing_http_status_group(failed_probe: bool) -> None:
+def test_unconfirmed_eof_not_grouped(failed_probe: bool) -> None:
     streams = [BodyStream(wire(500)), BodyStream(wire(200, partial=True))]
     if failed_probe:
         streams.append(BodyStream(b""))
@@ -350,8 +322,8 @@ def test_unconfirmed_eof_does_not_join_an_existing_http_status_group(failed_prob
     assert not backend.pending
 
 
-def test_swagger_documents_group_counter_defaults() -> None:
-    with api(lambda request: httpx.Response(200)) as (client, _):
+def test_swagger_group_defaults() -> None:
+    with api(lambda request: httpx.Response(200)) as (client, _, _):
         schema = client.get("/openapi.json").json()
         models = schema["components"]["schemas"]
         assert models["JobProgress"]["properties"]["crash_groups"]["default"] == 0

@@ -1,5 +1,4 @@
 import json
-import socket
 from collections import deque
 from collections.abc import Iterable
 from urllib.parse import parse_qsl
@@ -7,6 +6,7 @@ from urllib.parse import parse_qsl
 import httpcore
 import httpx
 import pytest
+from support import TrackedTransport
 
 from rattle._http_transport import EOFTrackingTransport, SocketOption
 from rattle.exceptions import InvalidCrashError, SenderStateError
@@ -17,28 +17,14 @@ from rattle.openapi import OpenAPIParser
 from rattle.requests import MutationCase, RequestData, RequestParameter
 from rattle.sending import HTTPSender
 
+pytestmark = pytest.mark.usefixtures("no_network")
+
 BASE = "http://api.example.test/api"
 PROBE = "http://api.example.test/ready"
 _READY = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 _FIXED_EOF = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc"
 _CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
 _BAD_CHUNK = _CHUNKED + b"XYZ\r\n"
-
-
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("Integration tests use MockTransport or a memory NetworkBackend")
-
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
-
-
-class TrackedTransport(httpx.MockTransport):
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
-        super().close()
 
 
 def _case(*, body: bool = False) -> MutationCase:
@@ -52,7 +38,7 @@ def _case(*, body: bool = False) -> MutationCase:
     return MutationCase(data, "wrong_type", "body" if body else "query", ("boom",))
 
 
-def test_parser_generator_sender_and_minimizer_work_together_and_keep_client_ownership() -> None:
+def test_full_pipeline() -> None:
     spec = OpenAPIParser().parse("""
 openapi: 3.0.3
 paths:
@@ -103,7 +89,7 @@ paths:
     assert result.best.case.kind == case.kind and result.best.case.path == case.path
 
 
-def test_path_reduction_cannot_switch_between_item_and_collection_crashes() -> None:
+def test_path_not_switched() -> None:
     base = "http://api.example.test"
     path_parameter = RequestParameter("id", "path", "broken", "simple", False)
     case = MutationCase(
@@ -139,7 +125,7 @@ def test_path_reduction_cannot_switch_between_item_and_collection_crashes() -> N
     assert case.request.parameters[0] == path_parameter
 
 
-def test_query_values_are_reduced_without_changing_their_serialization_settings() -> None:
+def test_query_reduced() -> None:
     case = MutationCase(
         RequestData(
             "GET",
@@ -165,7 +151,7 @@ def test_query_values_are_reduced_without_changing_their_serialization_settings(
     assert parameter.allow_reserved and parameter.explode and parameter.style == "form"
 
 
-def test_repeated_unavailability_stops_at_sender_threshold_and_retains_the_last_result() -> None:
+def test_unavailable_threshold() -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -186,7 +172,7 @@ def test_repeated_unavailability_stops_at_sender_threshold_and_retains_the_last_
     assert result.steps[-1].result.request.content is None
 
 
-def test_minimizer_does_not_reopen_a_closed_sender() -> None:
+def test_closed_sender() -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -200,7 +186,7 @@ def test_minimizer_does_not_reopen_a_closed_sender() -> None:
     assert len(calls) == 1
 
 
-def test_unshippable_missing_path_is_not_a_minimization_input() -> None:
+def test_unsendable_input() -> None:
     def forbidden(request: httpx.Request) -> httpx.Response:
         raise AssertionError("No HTTP request should be sent")
 
@@ -255,7 +241,7 @@ class MemoryBackend(httpcore.NetworkBackend):
         _CHUNKED + b"3\r\nabc\r\n0\r\nX-Trailer: partial",
     ],
 )
-def test_real_http_parser_interruption_remains_a_reproducible_crash_during_reduction(
+def test_eof_crash_reduced(
     wire: bytes,
 ) -> None:
     backend = MemoryBackend([wire, _READY] * 3)
@@ -282,7 +268,7 @@ def test_real_http_parser_interruption_remains_a_reproducible_crash_during_reduc
 
 
 @pytest.mark.parametrize("wire", [b"NOT HTTP\r\n\r\n", _BAD_CHUNK])
-def test_live_probe_does_not_make_a_different_protocol_failure_reproduce_an_eof(
+def test_other_protocol_error(
     wire: bytes,
 ) -> None:
     backend = MemoryBackend([_FIXED_EOF, _READY, wire, _READY])
@@ -295,7 +281,7 @@ def test_live_probe_does_not_make_a_different_protocol_failure_reproduce_an_eof(
     assert not backend.replies
 
 
-def test_real_malformed_chunk_candidate_is_rejected_without_replacing_the_best_eof() -> None:
+def test_malformed_chunk_rejected() -> None:
     backend = MemoryBackend([_FIXED_EOF, _READY, _FIXED_EOF, _READY, _BAD_CHUNK, _READY])
     with HTTPSender(
         BASE, availability_url=PROBE, transport=EOFTrackingTransport(network_backend=backend)

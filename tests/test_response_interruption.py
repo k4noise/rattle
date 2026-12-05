@@ -1,5 +1,3 @@
-"""Настоящий HTTPX/httpcore/h11 и локальный TCP-сервер, без внешних сервисов."""
-
 import socketserver
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -56,7 +54,7 @@ def _api(response: bytes, probe: bytes = _READY) -> Iterator[tuple[str, list[byt
         _CHUNKED + b"3\r\nabc\r\n0\r\nX-Trailer: partial",
     ],
 )
-def test_real_http_body_eof_with_live_probe_is_a_crash(wire: bytes) -> None:
+def test_eof_with_probe_is_crash(wire: bytes) -> None:
     with _api(wire) as (base, calls):
         with HTTPSender(base, availability_url=base + "/ready", timeout=1) as sender:
             result = sender.send(_case())
@@ -77,7 +75,7 @@ def test_real_http_body_eof_with_live_probe_is_a_crash(wire: bytes) -> None:
         _CHUNKED + b"3\r\nabc\r\nXYZ\r\n",
     ],
 )
-def test_real_malformed_protocol_is_not_a_crash_even_when_probe_is_live(wire: bytes) -> None:
+def test_malformed_response(wire: bytes) -> None:
     with _api(wire) as (base, calls):
         with HTTPSender(base, availability_url=base + "/ready", timeout=1) as sender:
             result = sender.send(_case())
@@ -94,7 +92,7 @@ def test_real_malformed_protocol_is_not_a_crash_even_when_probe_is_live(wire: by
     assert calls == [b"GET /items", b"GET /ready"]
 
 
-def test_real_body_eof_without_probe_stays_an_unconfirmed_network_error() -> None:
+def test_eof_without_probe() -> None:
     with _api(_FIXED_EOF) as (base, calls):
         with HTTPSender(base, timeout=1) as sender:
             result = sender.send(_case())
@@ -105,7 +103,7 @@ def test_real_body_eof_without_probe_stays_an_unconfirmed_network_error() -> Non
     assert calls == [b"GET /items"]
 
 
-def test_real_body_eof_with_failed_probe_stops_with_the_original_result() -> None:
+def test_eof_with_failed_probe() -> None:
     with _api(_FIXED_EOF, probe=b"") as (base, calls):
         with HTTPSender(
             base, availability_url=base + "/ready", max_unavailable=1, timeout=1
@@ -120,7 +118,7 @@ def test_real_body_eof_with_failed_probe_stops_with_the_original_result() -> Non
     assert calls == [b"GET /items", b"GET /ready"]
 
 
-def test_real_close_delimited_body_ends_normally_at_eof() -> None:
+def test_close_delimited_body() -> None:
     wire = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc"
     with _api(wire) as (base, calls):
         with HTTPSender(base, availability_url=base + "/ready", timeout=1) as sender:
@@ -131,7 +129,7 @@ def test_real_close_delimited_body_ends_normally_at_eof() -> None:
     assert result.availability is None and calls == [b"GET /items"]
 
 
-def test_local_response_cap_is_not_a_remote_eof_or_an_api_crash() -> None:
+def test_local_response_cap() -> None:
     wire = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabcdef"
     with _api(wire) as (base, calls):
         with HTTPSender(
@@ -145,7 +143,7 @@ def test_local_response_cap_is_not_a_remote_eof_or_an_api_crash() -> None:
 
 
 @pytest.mark.parametrize("wire", [_FIXED_EOF, _CHUNKED + b"XYZ\r\n"])
-def test_real_5xx_is_a_crash_without_needing_an_eof_or_a_probe(wire: bytes) -> None:
+def test_5xx_is_crash(wire: bytes) -> None:
     with _api(wire.replace(b"200 OK", b"500 Error"), probe=b"") as (base, calls):
         with HTTPSender(
             base, availability_url=base + "/ready", max_unavailable=1, timeout=1

@@ -30,9 +30,7 @@ def _spec(
 
 
 @pytest.mark.parametrize("reference", [False, True])
-def test_inherited_parameter_trees_are_owned_by_each_operation(
-    parser: OpenAPIParser, reference: bool
-) -> None:
+def test_inherited_parameters_copied(parser: OpenAPIParser, reference: bool) -> None:
     result = parser.parse(
         _spec(
             {
@@ -65,7 +63,7 @@ def test_inherited_parameter_trees_are_owned_by_each_operation(
     assert "extra" not in second.schema.properties
 
 
-def test_override_does_not_change_other_operations_inherited_values(parser: OpenAPIParser) -> None:
+def test_override_is_local(parser: OpenAPIParser) -> None:
     result = parser.parse(
         _spec(
             {"enum": [{"nested": []}]},
@@ -85,9 +83,7 @@ def test_override_does_not_change_other_operations_inherited_values(parser: Open
 
 
 @pytest.mark.parametrize("size", [5000, 5001])
-def test_inherited_enum_visits_are_charged_for_each_operation(
-    parser: OpenAPIParser, size: int
-) -> None:
+def test_inherited_enum_budget(parser: OpenAPIParser, size: int) -> None:
     raw = _spec({"enum": [None] * size})
     if size == 5001:
         with pytest.raises(InvalidOpenAPISpecError, match="лимит.*enum"):
@@ -101,16 +97,14 @@ def test_inherited_enum_visits_are_charged_for_each_operation(
     assert all(endpoint.parameters[0].schema.enum == ("ok",) for endpoint in recovered.endpoints)
 
 
-def test_inherited_schema_visits_also_use_the_document_budget(parser: OpenAPIParser) -> None:
+def test_inherited_schema_budget(parser: OpenAPIParser) -> None:
     schema = {"properties": {f"field{index}": {"type": "string"} for index in range(5000)}}
     with pytest.raises(InvalidOpenAPISpecError, match="лимит.*схем"):
         parser.parse(_spec(schema))
 
 
 @pytest.mark.parametrize("reference", [False, True])
-def test_inherited_header_warnings_identify_the_method_and_path(
-    parser: OpenAPIParser, reference: bool
-) -> None:
+def test_inherited_header_warnings(parser: OpenAPIParser, reference: bool) -> None:
     header = {"name": "Authorization", "in": "header"}
     parameter = {"$ref": "#/components/parameters/Auth"} if reference else header
     raw = json.dumps(
@@ -133,7 +127,7 @@ def test_inherited_header_warnings_identify_the_method_and_path(
     assert all(endpoint.parameters == () for endpoint in result.endpoints)
 
 
-def test_header_warnings_distinguish_path_and_operation_declarations(parser: OpenAPIParser) -> None:
+def test_header_warning_source(parser: OpenAPIParser) -> None:
     header = {"name": "Authorization", "in": "header"}
     raw = json.dumps(
         {
